@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "core/itypes.h"
 #include "core/raw_loader.h"
 #include "core/bayer.h"
@@ -309,13 +310,94 @@ int main(void)
     /* 3e. Bypass 预览必须是纯灰度 R==G==B（用户报告回归：曾泛绿）*/
     {
         ItRgb pv;
-        expect(it_isp_preview(&bayer, &cfg, &pv), "preview run");
+        expect(it_isp_preview(&bayer, NULL, &pv), "preview run");
         int allGray = 1;
         for (long i = 0; i < (long)W * H; i++)
             if (pv.data[i * 3] != pv.data[i * 3 + 1] ||
                 pv.data[i * 3] != pv.data[i * 3 + 2]) { allGray = 0; break; }
         require(allGray, "preview is grayscale");
         it_rgb_free(&pv);
+    }
+
+    /* 3h. 显示映射（拉伸类）：只改 DN→灰阶的换算，数据不动。独立公式逐像素
+     *     比对线性 / 黑白电平 / gamma 档 */
+    {
+        const int FS = 4095;                       /* 12bit */
+        const int DW = 16, DH = 16;
+        ItImage dark;
+        expect(it_image_alloc(&dark, DW, DH), "alloc dark");
+        dark.full_scale = FS;
+        /* 暗部 277..281 DN 交替 */
+        for (int y = 0; y < DH; y++)
+            for (int x = 0; x < DW; x++)
+                dark.data[(long)y * DW + x] = (uint16_t)(277 + ((x + y) % 5));
+
+        ItDisplayMap map;
+        it_display_linear(&dark, &map);
+        require(map.black == 0 && map.white == FS && map.gamma == 1.0,
+                "display linear defaults");
+
+        ItRgb lin, str;
+        expect(it_isp_preview(&dark, &map, &lin), "preview linear");
+        int distinctLin = 0;
+        for (int g = 0; g < 256; g++) {
+            for (long i = 0; i < (long)DW * DH; i++)
+                if (lin.data[i * 3] == g) { distinctLin++; break; }
+        }
+        require(distinctLin == 1, "linear map crushes 277..281 DN into one gray");
+
+        map.black = 256; map.white = 512;          /* 显示增益 ×16 */
+        expect(it_isp_preview(&dark, &map, &str), "preview stretch");
+        long range = 512L - 256L;
+        int distinctStr = 0, grayOk = 1;
+        for (long i = 0; i < (long)DW * DH; i++) {
+            long d = (long)dark.data[i] - 256;
+            int want = d <= 0 ? 0 : (d >= range ? 255 : (int)((d * 255L + range / 2) / range));
+            if (str.data[i * 3] != want || str.data[i * 3 + 1] != want ||
+                str.data[i * 3 + 2] != want) { grayOk = 0; break; }
+        }
+        for (int g = 0; g < 256; g++) {
+            for (long i = 0; i < (long)DW * DH; i++)
+                if (str.data[i * 3] == g) { distinctStr++; break; }
+        }
+        require(grayOk, "stretch matches independent formula");
+        require(distinctStr == 5, "stretch shows all 5 raw levels (noise visible)");
+        it_rgb_free(&str);
+        expect(it_isp_preview(&dark, NULL, &str), "NULL map = linear");
+        require(str.data[0] == lin.data[0] && str.data[3] == lin.data[3],
+                "NULL map equals explicit linear");
+        it_rgb_free(&lin);
+        it_rgb_free(&str);
+
+        /* gamma 档：g = 255 * (v/fs)^(1/gamma) 四舍五入 */
+        map.black = 0; map.white = FS; map.gamma = 2.2;
+        ItRgb gm;
+        expect(it_isp_preview(&dark, &map, &gm), "preview gamma");
+        int wantGamma = (int)(255.0 * pow(277.0 / FS, 1.0 / 2.2) + 0.5);
+        require(gm.data[0] == wantGamma && gm.data[1] == wantGamma,
+                "gamma value");
+        it_rgb_free(&gm);
+
+        /* 非法映射被拒：white<=black、gamma<=0 */
+        map.white = map.black;
+        require(it_isp_preview(&dark, &map, &gm) == IT_E_PARAM, "white<=black rejected");
+        map.white = FS; map.gamma = 0.0;
+        require(it_isp_preview(&dark, &map, &gm) == IT_E_PARAM, "gamma 0 rejected");
+
+        /* 自动黑白电平：首尾像素 100/900，其余 300 */
+        for (long i = 0; i < (long)DW * DH; i++) dark.data[i] = 300;
+        dark.data[0] = 100;
+        dark.data[(long)DW * DH - 1] = 900;
+        it_display_auto_levels(&dark, 0.0, 100.0, &map);
+        require(map.black == 100 && map.white == 900, "auto levels min/max");
+        it_display_auto_levels(&dark, 10.0, 90.0, &map);
+        require(map.black == 299 && map.white == 300, "auto levels near-uniform keeps range");
+        for (long i = 0; i < (long)DW * DH; i++) dark.data[i] = 0;   /* 全 0 */
+        it_display_auto_levels(&dark, 0.1, 99.9, &map);
+        require(map.white > map.black, "auto levels all-zero keeps range");
+        expect(it_isp_preview(&dark, &map, &gm), "preview auto all-zero");
+        it_rgb_free(&gm);
+        it_image_free(&dark);
     }
 
     /* 3f. 最近邻 demosaic 必须填满三通道（内部像素）*/

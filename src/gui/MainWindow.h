@@ -12,6 +12,7 @@ class QAction;
 class QScrollArea;
 class QToolBar;
 class QSpinBox;
+class QDoubleSpinBox;
 class QComboBox;
 class RawFormatDialog;
 
@@ -38,6 +39,9 @@ private slots:
     void showAnalysis();     /* 原菜单 32932 Histogram / 32946 Step Analysis */
     void showIspPanel();
     void onPixelHovered(int x, int y, int r, int g, int b);
+    void displayLinear();           /* 显示映射复位：线性 0..满量程，gamma 1 */
+    void displayAuto();             /* 显示映射：自动黑白电平（百分位）*/
+    void scaleDisplayGain(double factor);   /* 显示增益 ×factor（+ / - 键）*/
 
 protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
@@ -49,11 +53,26 @@ private:
     void zoomToRect(const QRect &r);       /* 框选区域放大到铺满视口 */
     void updateViewFromRgb();
     void updateStatusInfo();
+    void setupDisplayBar();                /* 显示映射工具栏 */
+    void setDisplayMap(const ItDisplayMap &map, bool autoLevels);
+    void syncDisplayControls();            /* m_disp → 控件 / 状态栏（不回触发）*/
+    /* 工具栏控件值 → 显示映射 → 重绘。moved：0 = 黑电平被改，1 = 白电平被改，
+     * 2 = 仅 gamma —— 黑白电平相交时据此决定哪一个让开 */
+    void applyDisplayControls(int moved);
 
     ImageView *m_view;
     QScrollArea *m_scroll;
     QLabel    *m_statusPix;
     QLabel    *m_statusInfo;
+    QLabel    *m_statusDisp;               /* 状态栏：当前显示映射 */
+
+    QToolBar       *m_dispBar = nullptr;   /* 显示映射工具栏（仅 RAW 预览时可用）*/
+    QSpinBox       *m_dispBlack = nullptr; /* 显示黑电平（DN）*/
+    QSpinBox       *m_dispWhite = nullptr; /* 显示白电平（DN）*/
+    QDoubleSpinBox *m_dispGamma = nullptr; /* 显示 gamma */
+    QComboBox      *m_dispGain = nullptr;  /* 显示增益档 ×1..×128 / 自定义 */
+    ItDisplayMap    m_disp{};              /* 当前显示映射 */
+    bool            m_autoLevels = false;  /* 自动黑白电平：每次重跑按画面重算 */
 
     ItConfig    m_cfg;
     ItRawFormat m_fmt;
@@ -61,7 +80,8 @@ private:
     ItImage     m_simBayer{}; /* 仿真裁剪缓冲（丢首行）*/
     ItRgb       m_rgb{};      /* 当前显示 RGB */
     QRect       m_roi;        /* 分析区域（空=全图）*/
-    bool        m_bypassIsp = false;  /* 原始预览：仅 demosaic 旁路 ISP */
+    QAction    *m_runIspAct = nullptr;     /* View→Run ISP pipeline（可勾选）*/
+    bool        m_runIsp = false;    /* 默认 false：RAW 逐像素原始预览，旁路 ISP */
     bool        m_fitMode = true;     /* 默认平铺：窗口/视口变化自动重算 */
     QString     m_fileName;
 

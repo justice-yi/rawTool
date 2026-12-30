@@ -61,7 +61,7 @@ void ImageView::paintEvent(QPaintEvent *)
     if (m_image.isNull())
         return;         /* 无图：不填充，透出滚动区背景，启动即均匀空白 */
     p.fillRect(rect(), QColor(40, 40, 40));
-    p.setRenderHint(QPainter::SmoothPixmapTransform, m_zoom < 1.0);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, !m_pixelExact);
     p.scale(m_zoom, m_zoom);
     p.drawImage(0, 0, m_image);
     p.resetTransform();

@@ -21,7 +21,9 @@
 #include <QWheelEvent>
 #include <QToolBar>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QComboBox>
+#include <QSignalBlocker>
 #include <QResizeEvent>
 #include <QImage>
 #include <QFileInfo>
@@ -96,6 +98,14 @@ MainWindow::MainWindow(QWidget *parent)
     m_statusInfo = new QLabel(this);
     statusBar()->addWidget(m_statusPix, 1);
     statusBar()->addPermanentWidget(m_statusInfo);
+    /* 当前显示映射：原版换算 / 线性时说明换算式；拉开黑白电平后以橙色提示 */
+    m_statusDisp = new QLabel(this);
+    m_statusDisp->setToolTip(tr("How raw DN are converted to screen gray. "
+                                "ImageTool = the original program's conversion, "
+                                "gray = (DN >> (bits - 8)) & 0xFF. This is a "
+                                "display conversion only - the raw data are "
+                                "never modified."));
+    statusBar()->addPermanentWidget(m_statusDisp);
     /* 普通滚轮不再缩放，状态栏常驻操作入口提示 */
     statusBar()->addPermanentWidget(new QLabel(
         tr("Ctrl+Wheel: zoom at cursor | Right-drag: pan | "
@@ -132,13 +142,33 @@ MainWindow::MainWindow(QWidget *parent)
     loupeAct->setCheckable(true);
     loupeAct->setChecked(true);
     connect(loupeAct, &QAction::toggled, m_view, &ImageView::setLoupeEnabled);
-    QAction *bypassAct = mView->addAction(tr("Bypass ISP (&raw preview)"));
-    bypassAct->setCheckable(true);
-    bypassAct->setChecked(false);
-    connect(bypassAct, &QAction::toggled, this, [this](bool on) {
-        m_bypassIsp = on;
+    /* 默认只看 RAW 最原始的状态：旁路 ISP，逐像素转灰度显示（不去马赛克、
+     * 不滤波、不插值）。ISP 流水线须显式打开：本菜单项 / ISP→Run Pipeline /
+     * 调整 ISP 参数后自动切换。 */
+    m_runIspAct = mView->addAction(tr("Run ISP &pipeline"));
+    m_runIspAct->setCheckable(true);
+    m_runIspAct->setChecked(false);
+    m_runIspAct->setToolTip(tr("Off: raw pixels shown as-is (grayscale). "
+                               "On: run the ISP pipeline."));
+    connect(m_runIspAct, &QAction::toggled, this, [this](bool on) {
+        m_runIsp = on;
         runIsp();       /* 切换后立即以新模式重新处理 */
     });
+    /* 显示增益快捷键：每档 2 倍（看暗部噪声用）。'-' 留给数值框输入，降档
+     * 用 Alt+Down；'+'/'=' 数值框不需要输入，可直接作快捷键。 */
+    QAction *gainUpAct = mView->addAction(tr("Display Gain &Up"), this,
+                                          [this]() { scaleDisplayGain(2.0); });
+    gainUpAct->setShortcuts({QKeySequence("+"), QKeySequence("="),
+                             QKeySequence("Alt+Up")});
+    QAction *gainDownAct = mView->addAction(tr("Display Gain &Down"), this,
+                                            [this]() { scaleDisplayGain(0.5); });
+    gainDownAct->setShortcut(QKeySequence("Alt+Down"));
+    QAction *dispLinAct = mView->addAction(tr("Display &Linear"), this,
+                                           &MainWindow::displayLinear);
+    dispLinAct->setShortcut(QKeySequence("Alt+0"));
+    QAction *dispAutoAct = mView->addAction(tr("Display Auto &Levels"), this,
+                                            &MainWindow::displayAuto);
+    dispAutoAct->setShortcut(QKeySequence("Alt+A"));
 
     /* ---- 仿真工具栏：丢首行 + pattern 重解析（sensor 调试高频场景）---- */
     m_simBar = addToolBar(tr("Simulate"));
@@ -166,10 +196,18 @@ MainWindow::MainWindow(QWidget *parent)
             [this](int) { runIsp(); });
     m_simBar->addWidget(m_patCombo);
 
+    /* ---- 显示映射工具栏：只改 DN→屏幕灰阶的换算，不动数据 ----
+     * 默认线性 0..满量程；可拉开黑白电平、提高显示增益或用自动黑白电平。 */
+    setupDisplayBar();
+
     QMenu *mIsp = menuBar()->addMenu(tr("&ISP"));
     mIsp->addAction(tr("&Parameters..."), this, &MainWindow::showIspPanel);
-    mIsp->addAction(tr("&Run Pipeline"), QKeySequence("F5"),
-                    this, &MainWindow::runIsp);
+    mIsp->addAction(tr("&Run Pipeline"), QKeySequence("F5"), this, [this]() {
+        if (m_runIsp)
+            runIsp();
+        else
+            m_runIspAct->setChecked(true);    /* toggled → runIsp() */
+    });
 
     QMenu *mAn = menuBar()->addMenu(tr("Analysis"));
     mAn->addAction(tr("&Histogram / SNR..."), QKeySequence("F7"),
@@ -200,6 +238,7 @@ MainWindow::MainWindow(QWidget *parent)
         m_fmt.pattern = IT_PAT_RGGB;
     if (m_fmt.dummy_rows < 0) m_fmt.dummy_rows = 0;
     if (m_fmt.dummy_cols < 0) m_fmt.dummy_cols = 0;
+    syncDisplayControls();
 }
 
 /* POD 图像缓冲不是 QObject，析构时须显式释放（否则消毒器在退出时报泄漏）*/
@@ -273,8 +312,16 @@ bool MainWindow::loadRawFile(const QString &path)
     s.setValue("rawformat/dummy_rows", m_fmt.dummy_rows);
     s.setValue("rawformat/dummy_cols", m_fmt.dummy_cols);
 
+    /* 显示映射按上次会话的模式起算：默认线性 0..满量程；自动黑白电平与 gamma
+     * 记忆；绝对黑白电平不跨图沿用——每幅图的黑电平不同 */
+    m_autoLevels = s.value("display/autoLevels", false).toBool();
+    it_display_linear(&m_bayer, &m_disp);
+    const double gam = s.value("display/gamma", 1.0).toDouble();
+    m_disp.gamma = (gam >= 0.1 && gam <= 5.0) ? gam : 1.0;
+    s.setValue("display/autoLevels", m_autoLevels);    /* 首次打开也要落盘 */
+
     updateStatusInfo();
-    runIsp();                       /* 打开后立即跑一遍默认流水线 */
+    runIsp();
     fitToWindow();                  /* 大图自动缩放到整幅可见 */
     return true;
 }
@@ -313,6 +360,9 @@ bool MainWindow::loadImageFile(const QString &path)
     it_image_free(&m_bayer);
     m_roi = QRect();
     m_view->clearSelection();
+    m_dispBar->setEnabled(false);           /* 显示映射只作用于 RAW 预览 */
+    m_statusDisp->setText(tr("Display: source image"));
+    m_statusDisp->setStyleSheet(QString());
     QSettings s;
     s.setValue("open/lastDir", QFileInfo(path).absolutePath());
     updateStatusInfo();
@@ -466,8 +516,14 @@ void MainWindow::fitToWindow()
 void MainWindow::showIspPanel()
 {
     IspPanelDialog dlg(m_cfg, this);
-    if (dlg.exec() == QDialog::Accepted)
+    if (dlg.exec() == QDialog::Accepted) {
         dlg.applyToConfig();
+        /* 调了参数自然要看效果：切到 ISP 输出（已打开则直接重跑）*/
+        if (m_runIsp)
+            runIsp();
+        else
+            m_runIspAct->setChecked(true);
+    }
 }
 
 /* 仿真路径：丢首行裁剪 + 显示用 pattern 重解析 */
@@ -496,15 +552,225 @@ void MainWindow::runIsp()
         cfg.pat_sel = (ItBayerPattern)pat;
 
     it_rgb_free(&m_rgb);
-    ItStatus st = m_bypassIsp
-        ? it_isp_preview(src, &cfg, &m_rgb)
-        : it_isp_run(src, &cfg, 1, &m_rgb);
+    /* 默认旁路：RAW 逐像素按显示映射转 8bit 灰度（默认原版换算
+     * g = (DN>>(位深-8))&0xFF），不做去马赛克与任何 ISP 处理；
+     * 勾选流水线后才走 it_isp_run */
+    ItDisplayMap map = m_disp;
+    if (m_autoLevels)
+        it_display_auto_levels(src, 0.1, 99.9, &map);  /* 自动档随画面重算 */
+    ItStatus st = m_runIsp
+        ? it_isp_run(src, &cfg, 1, &m_rgb)
+        : it_isp_preview(src, &map, &m_rgb);
     if (st != IT_OK) {
         QMessageBox::warning(this, tr("ISP"), it_status_str(st));
         return;
     }
+    m_disp = map;
     updateStatusInfo();
+    syncDisplayControls();
     updateViewFromRgb();
+}
+
+/* ---------- 显示映射（只改 DN→屏幕灰阶的换算，数据不动）---------- */
+void MainWindow::setupDisplayBar()
+{
+    m_dispBar = addToolBar(tr("Display mapping"));
+    const QString tip = tr("Display mapping: how raw DN are converted to screen "
+                           "gray. The raw data themselves are never modified.");
+    auto label = [this, &tip](const QString &text, const QString &what) {
+        QLabel *lb = new QLabel(text);
+        lb->setToolTip(what.isEmpty() ? tip : what);
+        m_dispBar->addWidget(lb);
+    };
+
+    label(tr("  Display  "), QString());
+    label(tr(" Black "), tr("Display black level in DN: pixels at or below "
+                            "this value are shown as black"));
+    m_dispBlack = new QSpinBox;
+    m_dispBlack->setRange(0, 65535);
+    m_dispBlack->setKeyboardTracking(false);     /* 回车/失焦才生效，不逐键重绘 */
+    m_dispBlack->setToolTip(tip);
+    m_dispBar->addWidget(m_dispBlack);
+    label(tr(" DN   White "), tr("Display white level in DN: pixels at or "
+                                  "above this value are shown as white"));
+    m_dispWhite = new QSpinBox;
+    m_dispWhite->setRange(1, 65535);
+    m_dispWhite->setKeyboardTracking(false);
+    m_dispWhite->setToolTip(tip);
+    m_dispBar->addWidget(m_dispWhite);
+    label(tr(" DN   Gamma "), tr("Display gamma (1.0 = linear)"));
+    m_dispGamma = new QDoubleSpinBox;
+    m_dispGamma->setRange(0.1, 5.0);
+    m_dispGamma->setDecimals(2);
+    m_dispGamma->setSingleStep(0.1);
+    m_dispGamma->setKeyboardTracking(false);
+    m_dispGamma->setToolTip(tip);
+    m_dispBar->addWidget(m_dispGamma);
+    label(tr("   Gain "), tr("Display gain relative to the linear full range "
+                             "(x16 means 1 DN is about 1 gray level at 12bit)"));
+    m_dispGain = new QComboBox;
+    for (int g = 1; g <= 128; g *= 2)
+        m_dispGain->addItem(QString("×%1").arg(g), g);
+    m_dispGain->addItem(tr("custom"), 0);
+    m_dispGain->setToolTip(tip);
+    m_dispBar->addWidget(m_dispGain);
+
+    QAction *autoAct = m_dispBar->addAction(tr("Auto"));
+    autoAct->setToolTip(tr("Auto levels: black and white level are taken from "
+                           "the 0.1% / 99.9% percentiles of this image"));
+    connect(autoAct, &QAction::triggered, this, &MainWindow::displayAuto);
+    QAction *linAct = m_dispBar->addAction(tr("Linear"));
+    linAct->setToolTip(tr("Reset the display mapping: linear 0..full scale, "
+                          "gamma 1.0"));
+    connect(linAct, &QAction::triggered, this, &MainWindow::displayLinear);
+
+    connect(m_dispBlack, qOverload<int>(&QSpinBox::valueChanged),
+            this, [this](int) { applyDisplayControls(0); });
+    connect(m_dispWhite, qOverload<int>(&QSpinBox::valueChanged),
+            this, [this](int) { applyDisplayControls(1); });
+    connect(m_dispGamma, qOverload<double>(&QDoubleSpinBox::valueChanged),
+            this, [this](double) { applyDisplayControls(2); });
+    connect(m_dispGain, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, [this](int idx) {
+        const int g = m_dispGain->itemData(idx).toInt();
+        if (g <= 0 || !m_bayer.data)
+            return;                       /* "custom"：只读显示，不响应 */
+        ItDisplayMap map = m_disp;
+        const long fs = m_bayer.full_scale;
+        long range = (fs + g / 2) / g;    /* 白电平 = 黑电平 + 满量程 / 增益 */
+        if (range < 1) range = 1;
+        map.white = int(qMin<long>(fs, (long)map.black + range));
+        if (map.white <= map.black)
+            map.black = map.white - 1;
+        setDisplayMap(map, false);
+    });
+    m_dispBar->setEnabled(false);         /* 打开 RAW 前不可用 */
+}
+
+/* 控件值 → 显示映射（用户手改黑白电平 / gamma 即退出自动档）*/
+void MainWindow::applyDisplayControls(int moved)
+{
+    if (!m_bayer.data)
+        return;
+    const int fs = m_bayer.full_scale;
+    ItDisplayMap map = m_disp;
+    map.black = qBound(0, m_dispBlack->value(), fs - 1);
+    map.white = qBound(1, m_dispWhite->value(), fs);
+    if (map.white <= map.black) {
+        /* 黑白电平相交：被改的那一个保持，另一个让开 1 DN（按发起变化的
+         * 控件判定，不依赖焦点——键入后回车 / 箭头按钮 / 外部 setValue 均成立）*/
+        if (moved == 0)
+            map.white = map.black + 1;             /* 黑电平上移 → 白电平跟随 */
+        else
+            map.black = map.white - 1;              /* 白电平下移 → 黑电平跟随 */
+    }
+    map.gamma = m_dispGamma->value();
+    setDisplayMap(map, false);
+}
+
+/* 统一入口：钳制 → 写入 m_disp（并记忆模式）→ 按新映射重绘。
+ * runIsp() 末尾会 syncDisplayControls() 回填控件与状态栏。 */
+void MainWindow::setDisplayMap(const ItDisplayMap &map, bool autoLevels)
+{
+    if (!m_bayer.data)
+        return;
+    const int fs = m_bayer.full_scale;
+    ItDisplayMap m = map;
+    m.black = qBound(0, m.black, fs - 1);
+    m.white = qBound(m.black + 1, m.white, fs);
+    m.gamma = qBound(0.1, m.gamma, 5.0);
+    const bool changed = (m.black != m_disp.black || m.white != m_disp.white ||
+                          m.gamma != m_disp.gamma ||
+                          autoLevels != m_autoLevels);
+    m_disp = m;
+    m_autoLevels = autoLevels;
+    QSettings s;
+    s.setValue("display/autoLevels", m_autoLevels);
+    s.setValue("display/gamma", m_disp.gamma);
+    if (changed)
+        runIsp();
+    else
+        syncDisplayControls();
+}
+
+void MainWindow::displayLinear()
+{
+    if (!m_bayer.data)
+        return;
+    ItDisplayMap map;
+    it_display_linear(&m_bayer, &map);
+    setDisplayMap(map, false);
+}
+
+void MainWindow::displayAuto()
+{
+    if (!m_bayer.data)
+        return;
+    ItDisplayMap map = m_disp;           /* gamma 沿用；黑白电平由 runIsp 重算 */
+    setDisplayMap(map, true);
+}
+
+/* 显示增益 ×factor：保持黑电平，白电平向黑电平收拢（范围至少 1 DN）*/
+void MainWindow::scaleDisplayGain(double factor)
+{
+    if (!m_bayer.data || !(factor > 0.0))
+        return;
+    ItDisplayMap map = m_disp;
+    long range = qRound((m_disp.white - m_disp.black) / factor);
+    if (range < 1) range = 1;
+    map.white = int(qMin<long>((long)m_bayer.full_scale,
+                               (long)map.black + range));
+    if (map.white <= map.black)
+        map.black = map.white - 1;
+    setDisplayMap(map, false);
+}
+
+/* m_disp → 工具栏控件与状态栏（信号已屏蔽，不会回触发 applyDisplayControls）*/
+void MainWindow::syncDisplayControls()
+{
+    const bool rawView = m_bayer.data && !m_runIsp;
+    m_dispBar->setEnabled(rawView);
+    if (!rawView) {
+        m_statusDisp->setText(m_bayer.data ? tr("Display: ISP output")
+                                           : tr("Display: -"));
+        m_statusDisp->setStyleSheet(QString());
+        return;
+    }
+    const int fs = m_bayer.full_scale;
+    const QSignalBlocker b1(m_dispBlack), b2(m_dispWhite),
+                         b3(m_dispGamma), b4(m_dispGain);
+    m_dispBlack->setRange(0, fs - 1);
+    m_dispWhite->setRange(1, fs);
+    m_dispBlack->setValue(m_disp.black);
+    m_dispWhite->setValue(m_disp.white);
+    m_dispGamma->setValue(m_disp.gamma);
+
+    const double gain = double(fs) / (m_disp.white - m_disp.black);
+    int idx = m_dispGain->count() - 1;           /* 对不上档位 → custom */
+    for (int i = 0; i < m_dispGain->count() - 1; i++) {
+        if (qAbs(m_dispGain->itemData(i).toDouble() / gain - 1.0) < 0.03) {
+            idx = i;
+            break;
+        }
+    }
+    m_dispGain->setCurrentIndex(idx);
+
+    const bool linear = m_disp.black == 0 && m_disp.white == fs &&
+                        m_disp.gamma == 1.0;
+    if (linear) {
+        m_statusDisp->setText(tr("Display: linear 0..%1").arg(fs));
+    } else {
+        QString text = tr("Display: %1  %2..%3  gain ×%4")
+                           .arg(m_autoLevels ? tr("auto levels") : tr("stretch"))
+                           .arg(m_disp.black).arg(m_disp.white)
+                           .arg(gain, 0, 'f', 1);
+        if (m_disp.gamma != 1.0)
+            text += QString("  γ%1").arg(m_disp.gamma, 0, 'f', 2);
+        m_statusDisp->setText(text);
+    }
+    /* 非线性映射用橙色提醒：屏幕灰阶不再正比于 DN，数值以 Raw DN 读数为准 */
+    m_statusDisp->setStyleSheet(linear ? QString()
+                                       : "QLabel { color: #b25000; font-weight: bold; }");
 }
 
 /* ---------- 分析 ---------- */
@@ -529,6 +795,15 @@ void MainWindow::onPixelHovered(int x, int y, int r, int g, int b)
 {
     m_statusPix->setText(tr(" I : %1, RGBA : %2, %3, %4, %5")
                              .arg(x).arg(r).arg(g).arg(b).arg(255));
+    if (m_bayer.data) {
+        /* 原始 DN：8bit 显示放不下 10~16bit 的精度，读数才是未处理的原值。
+         * (x,y) 是仿真裁剪后的显示坐标，需加回丢弃的首行数。 */
+        int ry = y + m_skipRows->value();
+        if (x < m_bayer.width && ry < m_bayer.height) {
+            m_statusPix->setText(m_statusPix->text() + tr("   Raw : %1")
+                .arg(m_bayer.data[(long)ry * m_bayer.width + x]));
+        }
+    }
     const char *pat = it_bayer_pattern_name(m_cfg.pat_sel);
     m_view->setBayerPixelText(m_bayer.data != nullptr, x, y, pat);
 }
@@ -542,6 +817,8 @@ void MainWindow::updateViewFromRgb()
     for (int y = 0; y < m_rgb.height; y++)
         memcpy(img.scanLine(y), m_rgb.data + (long)y * m_rgb.width * 3,
                size_t(m_rgb.width) * 3);
+    /* RAW 来源：任何缩放都用最近邻显示，不做插值（看最原始的像素）*/
+    m_view->setPixelExact(m_bayer.data != nullptr);
     m_view->setRgbImage(img);
 }
 

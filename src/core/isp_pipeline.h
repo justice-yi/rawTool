@@ -30,9 +30,20 @@ extern "C" {
 ItStatus it_isp_run(const ItImage *bayer_in, const ItConfig *cfg,
                     int dump, ItRgb *out);
 
-/* 16bit Bayer 平面 → 8bit RGB（仅 demosaic，供"原始预览"）*/
-ItStatus it_isp_preview(const ItImage *bayer_in, const ItConfig *cfg,
+/* RAW 原始预览：16bit Bayer 平面 → 8bit 灰度 RGB（R=G=B），逐像素套用显示
+ * 映射 map，数据本身不做任何处理（不去马赛克、不滤波、不插值）。
+ * map 为 NULL 时取线性 0..满量程。 */
+ItStatus it_isp_preview(const ItImage *bayer_in, const ItDisplayMap *map,
                         ItRgb *out);
+
+/* 显示映射默认值：线性（black=0, white=满量程, gamma=1.0，拉伸类）*/
+void it_display_linear(const ItImage *bayer, ItDisplayMap *map);
+
+/* 自动黑白电平：black/white 取全图 DN 直方图的 lo_pct / hi_pct 百分位
+ * （0=min，100=max），把画面实际占用的范围拉开到 0..255；gamma 保持不变。
+ * 退化为单值图像时至少留 1 DN 的显示范围。 */
+void it_display_auto_levels(const ItImage *bayer, double lo_pct, double hi_pct,
+                            ItDisplayMap *map);
 
 /* 亮度平面提取（Y = (RY*R + GY*G + BY*B) >> 8，DIALOG 184 系数）*/
 ItStatus it_y_from_rgb(const ItRgb *in, const ItConfig *cfg, ItImage *out);

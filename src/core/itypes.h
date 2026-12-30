@@ -76,6 +76,16 @@ typedef struct {
     uint8_t  *data;         /* 行主序 interleaved R,G,B */
 } ItRgb;
 
+/* ---- RAW 显示映射：只决定 DN → 屏幕灰阶的换算，不改数据本身 ----
+ *   g = 255 * clamp((DN - black) / (white - black), 0, 1) ^ (1 / gamma)
+ *   线性（black=0, white=满量程, gamma=1）即 v*255/满量程。 */
+
+typedef struct {
+    int    black;     /* 显示黑电平（DN）：≤ black 显示为 0 */
+    int    white;     /* 显示白电平（DN）：≥ white 显示为 255，须 > black */
+    double gamma;     /* 显示 gamma（>0），1.0 = 线性 */
+} ItDisplayMap;
+
 /* ---- 统计结果（对应原对象 0x10d0.. Mean/Std/Max/Min/SNR 区）---- */
 typedef struct {
     double mean[4];         /* [0..3] = Y,R,G,B —— 原 hist_summary 输出序 */

@@ -16,6 +16,10 @@ public:
     void setRgbImage(const QImage &img);
     void setBayerPixelText(bool valid, int x, int y, const QString &patternName);
     void setZoom(double factor);
+    /* 像素精确显示：放大（zoom>=1）用最近邻、不插值，屏幕 1 像素就是图像 1 像素
+     * （RAW 原始预览用，避免放大插值把噪声抹平）；关闭时放大才平滑变换。
+     * 缩小（zoom<1）无论开关都是面积平均：每个图像像素都参与，不抽点。 */
+    void setPixelExact(bool on) { m_pixelExact = on; update(); }
     bool hasImage() const { return !m_image.isNull(); }
     void setLoupeEnabled(bool on) { m_loupeEnabled = on; update(); }
     bool loupeEnabled() const { return m_loupeEnabled; }
@@ -46,6 +50,7 @@ private:
 
     QImage  m_image;
     double  m_zoom = 1.0;
+    bool    m_pixelExact = false;   /* 见 setPixelExact */
     bool    m_hasBayerText = false;
     QString m_bayerText;
     bool    m_selecting = false;

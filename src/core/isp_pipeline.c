@@ -482,22 +482,115 @@ static void stage_prefilter(ItRgb *rgb, const ItConfig *cfg)
     free(out);
 }
 
-/* ---------- 预览（原始强度平面 → 灰度，与原工具 raw 视图一致）---------- */
-ItStatus it_isp_preview(const ItImage *bayer_in, const ItConfig *cfg,
+/* ---------- 预览（原始强度平面 → 灰度，数据不动，只套显示映射）---------- */
+
+/* 每种 DN 只算一次灰阶：lut[0..fs]。线性档用整数式，black=0/white=fs 时与
+ * (v*255 + fs/2)/fs 逐位相同；gamma≠1 时走 pow()。 */
+static void display_lut(const ItDisplayMap *map, unsigned fs, uint8_t *lut)
+{
+    long range = (long)map->white - map->black;
+    for (unsigned v = 0; v <= fs; v++) {
+        long d = (long)v - map->black;
+        if (d <= 0) {
+            lut[v] = 0;
+        } else if (d >= range) {
+            lut[v] = 255;
+        } else if (map->gamma == 1.0) {
+            lut[v] = (uint8_t)((d * 255L + range / 2) / range);
+        } else {
+            double t = pow((double)d / (double)range, 1.0 / map->gamma);
+            long g = (long)(t * 255.0 + 0.5);
+            lut[v] = (uint8_t)(g > 255 ? 255 : g);
+        }
+    }
+}
+
+void it_display_linear(const ItImage *bayer, ItDisplayMap *map)
+{
+    if (!map)
+        return;
+    int fs = (bayer && bayer->full_scale > 0) ? bayer->full_scale : 1023;
+    map->black = 0;
+    map->white = fs;
+    map->gamma = 1.0;
+}
+
+/* 直方图百分位处的 DN：累计像素数首次 ≥ pct% 的取值 */
+static int percentile_dn(const uint32_t *hist, int fs, double pct)
+{
+    long total = 0;
+    for (int v = 0; v <= fs; v++)
+        total += hist[v];
+    if (total <= 0)
+        return 0;
+    if (pct <= 0.0) {
+        for (int v = 0; v <= fs; v++)
+            if (hist[v]) return v;
+        return 0;
+    }
+    if (pct >= 100.0) {
+        for (int v = fs; v >= 0; v--)
+            if (hist[v]) return v;
+        return 0;
+    }
+    long target = (long)(pct / 100.0 * (double)(total - 1) + 0.5), acc = 0;
+    for (int v = 0; v <= fs; v++) {
+        acc += hist[v];
+        if (acc > target) return v;
+    }
+    return fs;
+}
+
+void it_display_auto_levels(const ItImage *bayer, double lo_pct, double hi_pct,
+                            ItDisplayMap *map)
+{
+    if (!bayer || !bayer->data || !map)
+        return;
+    int fs = (bayer->full_scale > 0) ? bayer->full_scale : 1023;
+    static uint32_t hist[65536];
+    memset(hist, 0, sizeof hist);
+    long n = (long)bayer->width * bayer->height;
+    for (long i = 0; i < n; i++) {
+        unsigned v = bayer->data[i];
+        hist[v <= (unsigned)fs ? v : (unsigned)fs]++;
+    }
+    int black = percentile_dn(hist, fs, lo_pct);
+    int white = percentile_dn(hist, fs, hi_pct);
+    if (white <= black) {                 /* 单值图像：留出 1 DN 显示范围 */
+        if (black > 0) black--;
+        else if (white < fs) white++;
+        else { black = fs - 1; white = fs; }
+    }
+    map->black = black;
+    map->white = white;
+    if (!(map->gamma > 0.0))
+        map->gamma = 1.0;
+}
+
+ItStatus it_isp_preview(const ItImage *bayer_in, const ItDisplayMap *map,
                         ItRgb *out)
 {
-    if (!bayer_in || !bayer_in->data || !cfg || !out)
+    if (!bayer_in || !bayer_in->data || !out)
+        return IT_E_PARAM;
+    ItDisplayMap linear;
+    if (!map) {
+        it_display_linear(bayer_in, &linear);
+        map = &linear;
+    }
+    if (map->white <= map->black || !(map->gamma > 0.0))
         return IT_E_PARAM;
     ItStatus st = it_rgb_alloc(out, bayer_in->width, bayer_in->height);
     if (st != IT_OK)
         return st;
     unsigned fs = (bayer_in->full_scale > 0)
                       ? (unsigned)bayer_in->full_scale : 1023u;
+    uint8_t lut[65536];
+    display_lut(map, fs, lut);
     long n = (long)out->width * out->height;
     for (long i = 0; i < n; i++) {
         unsigned v = bayer_in->data[i];
         if (v > fs) v = fs;
-        unsigned g = (v * 255u + fs / 2) / fs;    /* 强度 → 8bit 灰阶 */
+        unsigned g = lut[v];              /* 原始 DN → 屏幕灰阶，无邻域运算 */
         out->data[i * 3 + 0] = (uint8_t)g;        /* R=G=B：纯灰度 */
         out->data[i * 3 + 1] = (uint8_t)g;
         out->data[i * 3 + 2] = (uint8_t)g;
