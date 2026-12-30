@@ -16,6 +16,9 @@ public:
     void setRgbImage(const QImage &img);
     void setBayerPixelText(bool valid, int x, int y, const QString &patternName);
     void setZoom(double factor);
+    /* 图像在静止的光标下移动之后（滚动、右键拖动、框选跳转、缩放）重新取光标
+     * 下的像素：坐标与读数立即跟着变，不用等用户再动鼠标 */
+    void refreshHover();
     /* 像素精确显示：放大（zoom>=1）用最近邻、不插值，屏幕 1 像素就是图像 1 像素
      * （RAW 原始预览用，避免放大插值把噪声抹平）；关闭时放大才平滑变换。
      * 缩小（zoom<1）无论开关都是面积平均：每个图像像素都参与，不抽点。 */
@@ -49,6 +52,8 @@ protected:
 
 private:
     QPointF toImageCoord(const QPoint &widgetPos) const;
+    void hoverAt(const QPoint &pos);      /* 取色 + 框选跟随（控件坐标）*/
+    QRect visibleRect() const;            /* 视口里露出来的那部分（控件坐标）*/
 
     QImage  m_image;
     QImage  m_scaled;         /* 缩小显示用的面积平均结果（按当前缩放比缓存）*/
@@ -63,6 +68,7 @@ private:
     QPoint  m_panLast;          /* 拖动的上次位置（控件坐标）*/
     bool    m_loupeEnabled = true;
     QPoint  m_cursorPos;        /* 控件坐标（leaveEvent 后无效）*/
+    QPoint  m_cursorGlobal;     /* 同一位置的全局坐标：图像滚动/缩放后据此重算 */
     bool    m_cursorInside = false;
     int     m_lastHoverX = -1;  /* 上次取色图像坐标（节流判定）*/
     int     m_lastHoverY = -1;

@@ -96,6 +96,12 @@ MainWindow::MainWindow(QWidget *parent)
         m_scroll->verticalScrollBar()->setValue(
             m_scroll->verticalScrollBar()->value() + dy);
     });
+    /* 图像在静止的光标下移动（滚轮/拖滚动条、右键拖动、框选跳转）时，光标下
+     * 的像素变了：坐标与读数立即跟着变，不用等用户再动鼠标 */
+    connect(m_scroll->horizontalScrollBar(), &QScrollBar::valueChanged,
+            m_view, &ImageView::refreshHover);
+    connect(m_scroll->verticalScrollBar(), &QScrollBar::valueChanged,
+            m_view, &ImageView::refreshHover);
 
     m_statusPix  = new QLabel(this);
     m_statusInfo = new QLabel(this);

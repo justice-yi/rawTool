@@ -20,7 +20,7 @@
 | **RAW 原始预览（默认）**：逐像素转灰度，不去马赛克、不跑 ISP；以 1:1 打开，放大不插值；需要时再打开 ISP 流水线 | 原预览路径 | `gui/MainWindow` + `core/isp_pipeline.h` `it_isp_preview` |
 | **显示映射**：默认 **ImageTool**（与原版加载时完全一致的换算 `gray = (DN >> (位深-8)) & 0xFF`）；另有黑电平 / 白电平 / Gamma / 增益档 ×1~×128、Auto（0.1%/99.9% 百分位）、Linear。只改 DN→灰阶的换算，数据不动。快捷键 `Alt+1` / `Alt+0` / `Alt+A` / `+` `=` `Alt+↑` / `Alt+↓` | 原程序加载时固定 `(byte)(v >> (位深-8))`（见模块文档 §2.3） | `core/itypes.h` `ItDisplayMap` + `core/isp_pipeline.h` `it_display_*` + `gui/MainWindow` 工具栏 |
 | **缩小显示 = 面积平均**：缩放低于 100% 时每个原始像素都按覆盖比例参与（四舍五入），不抽点、无假花纹；状态栏显示缩放比并提示 | — | `gui/ImageView` |
-| 悬停放大镜（15×15 最近邻 ×10，可开关） | — | `gui/ImageView` |
+| 悬停放大镜（15×15 最近邻 ×10，可开关）与 `Bayer_xx of (x, y)` 坐标文字：贴可见区域边缘，图像比窗口大时也看得见；缩放 / 滚动后光标下的坐标与读数立即刷新 | — | `gui/ImageView` |
 | 仿真：丢首行 N 行重解析 | sensor 断流调试场景 | `core/itypes.h` `it_image_crop` + `gui/MainWindow` 工具栏 |
 | 仿真：按任意 pattern 重解析 | PAT_SEL 错配调试 | `gui/MainWindow` 工具栏 |
 | 框选区域 SNR 掩码（框选后放大到该区域） | DIALOG 178 区域选择 | `gui/ImageView` + `core/analysis.c` |

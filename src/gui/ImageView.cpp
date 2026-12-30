@@ -122,6 +122,7 @@ void ImageView::setZoom(double factor)
     resize(sizeHint());     /* 与 setRgbImage 同理：尺寸随缩放变化 */
     update();
     emit zoomChanged(m_zoom);
+    refreshHover();         /* 光标下已是另一个像素（滚动条随后调整时会再刷新）*/
 }
 
 void ImageView::clearSelection()
@@ -171,20 +172,25 @@ void ImageView::paintEvent(QPaintEvent *)
                    int(m_selRect.height() * m_zoom));
     }
 
-    if (m_hasBayerText) {
+    /* 叠加层贴"可见区域"的边，不贴控件自身的边：放大后（或 4K 图按 1:1 打开）
+     * 控件比视口大，贴控件边会画到视口外面，坐标文字和放大镜就看不见了 */
+    const QRect vis = visibleRect();
+    if (m_hasBayerText && !vis.isEmpty()) {
         p.setPen(Qt::yellow);
-        p.drawText(8, height() - 8, m_bayerText);
+        const QString txt = p.fontMetrics().elidedText(
+            m_bayerText, Qt::ElideRight, vis.width() - 16);
+        p.drawText(vis.left() + 8, vis.bottom() - 8, txt);
     }
 
-    /* 放大镜：光标处 15x15 像素以最近邻放大到 150x150，右上角显示 */
-    if (m_loupeEnabled && m_cursorInside && !m_image.isNull()) {
+    /* 放大镜：光标处 15x15 像素以最近邻放大到 150x150，可见区域右上角显示 */
+    if (m_loupeEnabled && m_cursorInside && !m_image.isNull() && !vis.isEmpty()) {
         QPointF ip = toImageCoord(m_cursorPos);
         int cx = int(ip.x()), cy = int(ip.y());
         if (cx >= 0 && cy >= 0 && cx < m_image.width() && cy < m_image.height()) {
             const int SRC = 15, DST = 150;
             QRect src = QRect(cx - SRC / 2, cy - SRC / 2, SRC, SRC)
                             .intersected(m_image.rect());   /* 边缘钳位 */
-            QRect dst(width() - DST - 8, 8, DST, DST);
+            QRect dst(vis.right() - DST - 7, vis.top() + 8, DST, DST);
             p.setRenderHint(QPainter::SmoothPixmapTransform, false);
             p.drawImage(dst, m_image, src);
             p.setRenderHint(QPainter::SmoothPixmapTransform, true);
@@ -202,6 +208,7 @@ void ImageView::paintEvent(QPaintEvent *)
 void ImageView::mouseMoveEvent(QMouseEvent *event)
 {
     m_cursorPos = event->pos();
+    m_cursorGlobal = event->globalPosition().toPoint();
     m_cursorInside = true;
     if (m_panning) {                /* 右键拖动：位移量转交滚动条 */
         QPoint d = event->pos() - m_panLast;
@@ -210,7 +217,13 @@ void ImageView::mouseMoveEvent(QMouseEvent *event)
             emit panRequested(-d.x(), -d.y());
         return;
     }
-    QPointF ip = toImageCoord(event->pos());
+    hoverAt(event->pos());
+    QWidget::mouseMoveEvent(event);
+}
+
+void ImageView::hoverAt(const QPoint &pos)
+{
+    QPointF ip = toImageCoord(pos);
     int x = int(ip.x()), y = int(ip.y());
     if (m_image.isNull() || x < 0 || y < 0 ||
         x >= m_image.width() || y >= m_image.height())
@@ -228,7 +241,25 @@ void ImageView::mouseMoveEvent(QMouseEvent *event)
     QColor c = m_image.pixelColor(x, y);
     emit pixelHovered(x, y, c.red(), c.green(), c.blue());
     update();       /* 放大镜跟随光标 */
-    QWidget::mouseMoveEvent(event);
+}
+
+/* 滚动、缩放之后光标没动，但控件在光标下移动了：按上次的全局坐标重新取色
+ * （放大镜取图也用重算后的控件坐标）*/
+void ImageView::refreshHover()
+{
+    if (!m_cursorInside || m_image.isNull())
+        return;
+    m_cursorPos = mapFromGlobal(m_cursorGlobal);
+    hoverAt(m_cursorPos);
+}
+
+/* 视口里露出来的那一块（控件坐标）。控件比视口小时就是整个控件。 */
+QRect ImageView::visibleRect() const
+{
+    const QWidget *vp = parentWidget();      /* 滚动区的视口 */
+    if (!vp)
+        return rect();
+    return QRect(mapFromParent(QPoint(0, 0)), vp->size()).intersected(rect());
 }
 
 void ImageView::leaveEvent(QEvent *event)
