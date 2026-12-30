@@ -68,6 +68,25 @@ ItStatus it_image_crop(const ItImage *in, int top, int left,
     return IT_OK;
 }
 
+/* 位深工具：8bit 单字节；9..16bit 一律按 2 字节容器存放（对话框 HL/LH
+ * 选字节序），文件长度无法区分容器内的具体位深。 */
+int it_bits_valid(int bits)
+{
+    return bits >= 8 && bits <= 16;
+}
+
+long it_bits_full_scale(int bits)
+{
+    return it_bits_valid(bits) ? ((1L << bits) - 1) : 0;
+}
+
+int it_bits_bytes_per_pixel(int bits)
+{
+    if (!it_bits_valid(bits))
+        return 0;
+    return (bits == 8) ? 1 : 2;
+}
+
 /* 默认值策略：Ghidra 反编译 0x40f2d0 给出参数名/对象偏移/类型
  * （第二实参为类型：0=int、1=short、2=float；INI 节 ISP_P1）。
  * 复刻统一增益语义为定点：CISGAIN 用 Q5（32=×1.0，对应原 0x405b60

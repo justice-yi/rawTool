@@ -8,7 +8,7 @@
 | 功能 | 原程序出处 | 复刻实现 |
 |---|---|---|
 | 打开 RAW（.raw/.byr/.dat/.sraw） | Open(raw) 菜单 + Raw Format 对话框 | `core/raw_loader.c` + `gui/RawFormatDialog` |
-| 位深 8/10/16、HL/LH 字节序、已知分辨率推断 | DIALOG 182 / .data 内置表 | `raw_loader.c` |
+| 位深 8/10/12/14/16（9~16bit 为 2 字节容器取低 N 位）、字节序 LH/HL、已知分辨率推断 | DIALOG 182 / .data 内置表 | `raw_loader.c` + `gui/RawFormatDialog` |
 | Bayer 排列 RGGB/GRBG/GBRG/BGGR | PAT_SEL 参数 | `core/bayer.c` |
 | ISP 流水线（钳位→白平衡→Shading→BPR→GRGB→二级增益→矩阵→Gamma→Y） | 0x404d20 驱动 + ~200 个 ISP_P1 参数 | `core/isp_pipeline.c` + `gui/IspPanelDialog` |
 | 阶段调试转储（00_d_clamp_out…12_shade_y） | 0x40d110（P2 ASCII PPM / raw） | `isp_pipeline.c` 内置 dump |
@@ -46,10 +46,11 @@ ctest --test-dir build        # 核心库端到端冒烟测试
 
 ```bash
 # 依赖：apt install mingw-w64 cmake；Qt 静态交叉构建于 /opt/qt6-mingw
-#（host moc 在 /opt/qt6-host/libexec）
-cmake -B build-win   -DCMAKE_TOOLCHAIN_FILE=toolchains/mingw64-cross.cmake   -DQt6_DIR=/opt/qt6-mingw/lib/cmake/Qt6   -DCMAKE_PROGRAM_PATH=/opt/qt6-host/libexec   -DCMAKE_BUILD_TYPE=Release
-cmake --build build-win --target ImageToolQt -j
+#（host moc/rcc 用系统 Qt 的 /usr/lib/qt6/libexec，版本须与交叉 Qt 一致）
+cmake -B build-win   -DCMAKE_TOOLCHAIN_FILE=toolchains/mingw64-cross.cmake   -DQt6_DIR=/opt/qt6-mingw/lib/cmake/Qt6   -DCMAKE_PROGRAM_PATH=/usr/lib/qt6/libexec   -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win --target ImageToolQt it_smoke_test -j
 x86_64-w64-mingw32-strip build-win/ImageToolQt.exe
+(cd build-win && ./it_smoke_test.exe)     # 经 WSL interop 在 Windows 上跑冒烟测试
 ```
 
 产物 `build-win/ImageToolQt.exe`：**单文件 ~20MB**，静态链接 Qt 与 MinGW

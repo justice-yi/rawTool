@@ -16,7 +16,7 @@ ItStatus it_hist_compute(const ItImage *img, int bits, long hist[256])
 {
     if (!img || !img->data || !hist)
         return IT_E_PARAM;
-    if (bits != 8 && bits != 10 && bits != 16)
+    if (!it_bits_valid(bits))
         return IT_E_PARAM;
     memset(hist, 0, 256 * sizeof(long));
     long n = (long)img->width * img->height;

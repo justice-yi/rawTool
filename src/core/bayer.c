@@ -39,12 +39,12 @@ ItStatus it_bayer_demosaic(const ItImage *in, ItBayerPattern pattern,
     if (st != IT_OK)
         return st;
 
-    /* 满量程：优先用图像自带的量程字段（raw_loader 按位深设置），
-     * 字段异常（<=0）时回退为按数据探测。 */
+    /* 满量程：优先用图像自带的量程字段（raw_loader 按位深设置，形如
+     * 2^n-1：255/1023/4095/16383/65535），字段异常时回退为按数据探测。 */
     unsigned full;
-    if (in->full_scale == 255 || in->full_scale == 1023 ||
-        in->full_scale == 65535) {
-        full = (unsigned)in->full_scale;
+    int fs = in->full_scale;
+    if (fs >= 255 && fs <= 65535 && (fs & (fs + 1)) == 0) {
+        full = (unsigned)fs;
     } else {
         unsigned vmax = 0;
         for (long i = 0; i < (long)in->width * in->height; i++)

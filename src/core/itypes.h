@@ -41,10 +41,12 @@ typedef enum {
 typedef enum {
     IT_BITS_8  = 8,     /* 每 1 字节 1 像素                  */
     IT_BITS_10 = 10,    /* 每 2 字节 1 像素，低 10 位有效     */
+    IT_BITS_12 = 12,    /* 每 2 字节 1 像素，低 12 位有效     */
+    IT_BITS_14 = 14,    /* 每 2 字节 1 像素，低 14 位有效     */
     IT_BITS_16 = 16     /* 每 2 字节 1 像素，16 位            */
 } ItBitDepth;
 
-typedef enum {          /* 10bit packed 时的字节序（对话框按钮 HL / LH） */
+typedef enum {          /* 2 字节容器位深（10/12/14/16bit）的字节序（对话框按钮 HL / LH） */
     IT_BYTEORDER_LH = 0,/* 低字节在前 (little/high?) 原程序 HL/LH 二选一 */
     IT_BYTEORDER_HL = 1
 } ItByteOrder;
@@ -63,7 +65,7 @@ typedef struct {
 typedef struct {
     int      width;
     int      height;
-    int      full_scale;    /* 量程满值：8bit=255 / 10bit=1023 / 16bit=65535 */
+    int      full_scale;    /* 量程满值 (1<<bits)-1：8bit=255 / 10bit=1023 / 12bit=4095 / 14bit=16383 / 16bit=65535 */
     uint16_t *data;         /* 行主序，长度 width*height */
 } ItImage;
 
@@ -186,6 +188,12 @@ ItStatus it_rgb_alloc(ItRgb *rgb, int width, int height);
  * out->full_scale 继承 in。 */
 ItStatus it_image_crop(const ItImage *in, int top, int left,
                        int out_w, int out_h, ItImage *out);
+
+/* 位深工具（RAW 加载 / 直方图 / 尺寸推断共用）。位深取值 8..16，与原
+ * Raw Format 对话框（DIALOG 182）的位深范围一致。 */
+int      it_bits_valid(int bits);         /* 8..16 → 1 */
+long     it_bits_full_scale(int bits);    /* (1<<bits)-1；非法位深 → 0 */
+int      it_bits_bytes_per_pixel(int bits); /* 8bit=1；9..16bit 为 2 字节容器=2；非法 → 0 */
 
 /* 取出 ItConfig 的原程序默认值（0x40f2d0 注册的 default） */
 void     it_config_default(ItConfig *cfg);

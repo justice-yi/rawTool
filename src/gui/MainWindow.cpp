@@ -146,8 +146,7 @@ MainWindow::MainWindow(QWidget *parent)
                                             int(IT_PAT_RGGB)).toInt();
     m_fmt.dummy_rows = s.value("rawformat/dummy_rows", 0).toInt();
     m_fmt.dummy_cols = s.value("rawformat/dummy_cols", 0).toInt();
-    if (m_fmt.bits != IT_BITS_8 && m_fmt.bits != IT_BITS_10 &&
-        m_fmt.bits != IT_BITS_16)
+    if (!it_bits_valid(m_fmt.bits))
         m_fmt.bits = IT_BITS_10;
     if (m_fmt.pattern < IT_PAT_RGGB || m_fmt.pattern > IT_PAT_BGGR)
         m_fmt.pattern = IT_PAT_RGGB;

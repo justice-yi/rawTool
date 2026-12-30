@@ -1,7 +1,8 @@
 /* raw_loader.h - RAW/Bayer 文件加载（复刻 0x472040 的 .dat ASCII 与 raw 二进制度路径）
  *
  * 支持格式（与原程序文件过滤器一致）：
- *   .raw/.byr  二进制，8/10/16 bit（Raw Format 对话框选择）
+ *   .raw/.byr  二进制，8/10/12/14/16 bit（Raw Format 对话框选择；核心层按
+ *              8..16bit 通用处理，9..16bit 均为 2 字节容器、低 N 位有效）
  *   .dat       10bit ASCII 十进制文本（原程序以
  *              "10 bit (Yes) 8 bit (No)" MessageBox 询问位深）
  *   .sraw      Samsung RAW（同 .raw 路径）

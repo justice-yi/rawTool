@@ -22,6 +22,8 @@ RawFormatDialog::RawFormatDialog(ItRawFormat &fmt, QWidget *parent)
 
     m_bits = new QComboBox;
     m_bits->addItem("10 bit", int(IT_BITS_10));
+    m_bits->addItem("12 bit", int(IT_BITS_12));
+    m_bits->addItem("14 bit", int(IT_BITS_14));
     m_bits->addItem("16 bit", int(IT_BITS_16));
     m_bits->addItem("8 bit",  int(IT_BITS_8));
 
@@ -61,7 +63,7 @@ RawFormatDialog::RawFormatDialog(ItRawFormat &fmt, QWidget *parent)
     f->addRow(tr("dummy rows (skip)"), m_dummyRows);
     f->addRow(tr("dummy cols (skip)"), m_dummyCols);
 
-    QGroupBox *gb = new QGroupBox(tr("Byte order (10/16 bit)"));
+    QGroupBox *gb = new QGroupBox(tr("Byte order (10/12/14/16 bit)"));
     QHBoxLayout *hb = new QHBoxLayout(gb);
     m_lh = new QRadioButton("LH");
     m_hl = new QRadioButton("HL");

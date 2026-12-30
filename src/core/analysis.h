@@ -13,8 +13,8 @@ extern "C" {
 ItStatus it_stat_compute(const ItRgb *rgb, const ItImage *ymask,
                          ItStat *stat);
 
-/* 16bit 单通道平面 → 256 级直方图。bits 为数据位深（8/10/16），
- * 决定折叠移位（bits-8），10bit 数据占低 4 级、16bit 占满 256 级。 */
+/* 16bit 单通道平面 → 256 级直方图。bits 为数据位深（8..16），
+ * 决定折叠移位（bits-8），10bit 数据占低 4 级、12bit 占 16 级、14bit 占 64 级、16bit 占满 256 级。 */
 ItStatus it_hist_compute(const ItImage *img, int bits, long hist[256]);
 
 /* 按原程序 hist_summary.txt / statistic_summary.txt 的格式写摘要 */

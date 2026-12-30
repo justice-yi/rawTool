@@ -135,6 +135,104 @@ int main(void)
         remove("test_ascii.dat");
     }
 
+    /* 2e. 12/14bit 位深：2 字节容器只保留低位，量程随位深；越界位深被拒 */
+    {
+        ItImage mix;
+        expect(it_image_alloc(&mix, 4, 1), "alloc mix");
+        mix.data[0] = 0x1ABC;            /* 12bit：高位应被掩掉 → 0x0ABC */
+        mix.data[1] = 0x0FFF;
+        mix.data[2] = 0x3DEF;            /* 14bit：原样保留 */
+        mix.data[3] = 0xFFFF;            /* 14bit：应掩成 0x3FFF */
+        expect(it_raw16_write("test_bits.raw", &mix), "raw16 write bits");
+
+        ItRawFormat f12 = { IT_BITS_12, IT_BYTEORDER_LH, 4, 1, IT_PAT_RGGB, 0, 0 };
+        ItImage r12;
+        expect(it_raw_load("test_bits.raw", &f12, 0, &r12), "raw 12bit load");
+        require(r12.full_scale == 4095 && r12.data[0] == 0x0ABC &&
+                r12.data[1] == 0x0FFF, "12bit mask and range");
+
+        ItRawFormat f14 = f12;
+        f14.bits = IT_BITS_14;
+        ItImage r14;
+        expect(it_raw_load("test_bits.raw", &f14, 0, &r14), "raw 14bit load");
+        require(r14.full_scale == 16383 && r14.data[2] == 0x3DEF &&
+                r14.data[3] == 0x3FFF, "14bit mask and range");
+
+        /* 直方图按位深折叠：满量程值落在最高一级（12bit 下 0xFFFF 掩码后
+         * 也是满量程，故最高一级 2 个像素）*/
+        long hist12[256], hist14[256];
+        expect(it_hist_compute(&r12, 12, hist12), "hist 12bit");
+        require(hist12[255] == 2 && hist12[171] == 1 && hist12[0] == 0,
+                "hist 12bit fold");
+        expect(it_hist_compute(&r14, 14, hist14), "hist 14bit");
+        require(hist14[255] == 1 && hist14[247] == 1 && hist14[0] == 0,
+                "hist 14bit fold");
+
+        /* 去马赛克按位深量程归一化：约半量程应落在中灰附近
+         * （量程若被误判为 65535，则分别只剩 ~8 / ~31）*/
+        for (int i = 0; i < 4; i++)
+            r12.data[i] = 2048;          /* 2048/4095 ≈ 0.5 */
+        ItRgb g12;
+        expect(it_bayer_demosaic(&r12, IT_PAT_RGGB, IT_DEMOSAIC_NEAREST, &g12),
+               "demosaic 12bit");
+        require(g12.data[0] > 100 && g12.data[0] < 156, "12bit demosaic range");
+        it_rgb_free(&g12);
+        for (int i = 0; i < 4; i++)
+            r14.data[i] = 8000;          /* 8000/16383 ≈ 0.49 */
+        ItRgb g14;
+        expect(it_bayer_demosaic(&r14, IT_PAT_RGGB, IT_DEMOSAIC_NEAREST, &g14),
+               "demosaic 14bit");
+        require(g14.data[0] > 100 && g14.data[0] < 156, "14bit demosaic range");
+        it_rgb_free(&g14);
+
+        /* 越界位深被拒 */
+        ItImage bad;
+        f12.bits = (ItBitDepth)7;
+        require(it_raw_load("test_bits.raw", &f12, 0, &bad) == IT_E_PARAM,
+                "7bit rejected");
+        f12.bits = (ItBitDepth)17;
+        require(it_raw_load("test_bits.raw", &f12, 0, &bad) == IT_E_PARAM,
+                "17bit rejected");
+        require(it_hist_compute(&r12, 7, hist12) == IT_E_PARAM,
+                "hist 7bit rejected");
+
+        /* ASCII .dat 按 12bit 满量程钳位 */
+        FILE *fd = fopen("test_bits.dat", "w");
+        require(fd != NULL, "dat 12bit create");
+        fprintf(fd, "0 2048 5000\n");
+        fclose(fd);
+        ItRawFormat fdat12 = { IT_BITS_12, IT_BYTEORDER_LH, 3, 1, IT_PAT_RGGB, 0, 0 };
+        ItImage rdat12;
+        expect(it_raw_load("test_bits.dat", &fdat12, 1, &rdat12), "dat 12bit load");
+        require(rdat12.full_scale == 4095 && rdat12.data[0] == 0 &&
+                rdat12.data[1] == 2048 && rdat12.data[2] == 4095,
+                "dat 12bit clamp");
+        it_image_free(&rdat12);
+        remove("test_bits.dat");
+
+        /* 尺寸推断：640x480 2 字节容器的文件长度分不出位深，保留已选的
+         * 12bit；已选 8bit（1 字节不匹配）时回落到 10bit */
+        FILE *fgf = fopen("test_guess.raw", "wb");
+        require(fgf != NULL, "guess file create");
+        fseek(fgf, 640L * 480 * 2 - 1, SEEK_SET);
+        fputc(0, fgf);
+        fclose(fgf);
+        ItRawFormat fg = { IT_BITS_12, IT_BYTEORDER_LH, 0, 0, IT_PAT_RGGB, 0, 0 };
+        expect(it_raw_guess_format("test_guess.raw", &fg), "guess format");
+        require(fg.width == 640 && fg.height == 480 && fg.bits == IT_BITS_12,
+                "guess keeps 12bit");
+        fg.bits = IT_BITS_8;
+        fg.width = fg.height = 0;
+        expect(it_raw_guess_format("test_guess.raw", &fg), "guess format 8bit");
+        require(fg.bits == IT_BITS_10, "guess falls back to 10bit");
+        remove("test_guess.raw");
+
+        it_image_free(&mix);
+        it_image_free(&r12);
+        it_image_free(&r14);
+        remove("test_bits.raw");
+    }
+
     /* 3. 全流水线（默认参数 = 恒等；开启钳位与调试转储以覆盖对应路径）*/
     ItRgb out;
     strcpy(cfg.dump_dir, ".");

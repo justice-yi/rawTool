@@ -70,15 +70,19 @@ ItStatus it_raw_guess_format(const char *path, ItRawFormat *fmt)
         return IT_OK;                       /* ASCII 无法推断尺寸 */
     }
 
-    /* bytes/pixel 依位深候选逐一匹配已知分辨率 */
-    int bpp_cand[3] = { 2, 1 };             /* 10/16bit=2字节，8bit=1字节 */
+    /* bytes/pixel 依位深候选逐一匹配已知分辨率：2 字节容器（10/12/14/16bit）
+     * 与 1 字节（8bit）。文件长度分不出容器内的位深，故保留调用方已选的
+     * 2 字节位深（对话框可再改），仅当当前为 8bit 时回落到 10bit。 */
+    const int bpp_cand[2] = { 2, 1 };
     for (int b = 0; b < 2; b++) {
         long bpp = bpp_cand[b];
         for (size_t i = 0; i < sizeof(kKnown) / sizeof(kKnown[0]); i++) {
             if (kKnown[i].w * (long)kKnown[i].h * bpp == fsize) {
                 fmt->width  = kKnown[i].w;
                 fmt->height = kKnown[i].h;
-                fmt->bits   = (bpp == 1) ? IT_BITS_8 : IT_BITS_10;
+                fmt->bits   = (bpp == 1) ? IT_BITS_8 :
+                    (it_bits_bytes_per_pixel(fmt->bits) == 2 ? fmt->bits
+                                                             : IT_BITS_10);
                 return IT_OK;
             }
         }
@@ -97,7 +101,7 @@ static ItStatus load_ascii_dat(const char *path, const ItRawFormat *fmt,
     ItStatus st = it_image_alloc(img, fmt->width, fmt->height);
     if (st != IT_OK) { fclose(f); return st; }
 
-    long vmax = (fmt->bits == IT_BITS_8) ? 255 : 1023;  /* Yes→10bit, No→8bit */
+    long vmax = it_bits_full_scale(fmt->bits);  /* 原 Yes→10bit=1023，No→8bit=255 */
     img->full_scale = (int)vmax;
     long total = (long)fmt->width * fmt->height;
     long v;
@@ -115,7 +119,7 @@ static ItStatus load_ascii_dat(const char *path, const ItRawFormat *fmt,
     return IT_OK;
 }
 
-/* 二进制加载：8bit 直接扩展；10/16bit 按 LH/HL 字节序取低 N 位 */
+/* 二进制加载：8bit 直接扩展；10/12/14/16bit 按字节排列组合后取低 N 位 */
 static ItStatus load_binary(const char *path, const ItRawFormat *fmt,
                             ItImage *img)
 {
@@ -123,7 +127,8 @@ static ItStatus load_binary(const char *path, const ItRawFormat *fmt,
     if (!f)
         return IT_E_OPEN;
 
-    long need = (long)fmt->width * fmt->height * ((fmt->bits == IT_BITS_8) ? 1 : 2);
+    int bpp = it_bits_bytes_per_pixel(fmt->bits);   /* it_raw_load 已校验位深 */
+    long need = (long)fmt->width * fmt->height * bpp;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return IT_E_IO; }
     long fsize = ftell(f);
     if (fsize < need) { fclose(f); return IT_E_SIZE; }
@@ -132,12 +137,11 @@ static ItStatus load_binary(const char *path, const ItRawFormat *fmt,
     ItStatus st = it_image_alloc(img, fmt->width, fmt->height);
     if (st != IT_OK) { fclose(f); return st; }
 
-    img->full_scale = (fmt->bits == IT_BITS_8)  ? 255 :
-                      (fmt->bits == IT_BITS_10) ? 1023 : 65535;
+    img->full_scale = (int)it_bits_full_scale(fmt->bits);
 
     long total = (long)fmt->width * fmt->height;
 
-    if (fmt->bits == IT_BITS_8) {
+    if (bpp == 1) {
         unsigned char *buf = (unsigned char *)malloc((size_t)total);
         if (!buf) { fclose(f); it_image_free(img); return IT_E_MEMORY; }
         if (fread(buf, 1, (size_t)total, f) != (size_t)total) {
@@ -152,7 +156,7 @@ static ItStatus load_binary(const char *path, const ItRawFormat *fmt,
         if (fread(buf, 1, (size_t)total * 2, f) != (size_t)total * 2) {
             free(buf); fclose(f); it_image_free(img); return IT_E_IO;
         }
-        unsigned mask = (fmt->bits == IT_BITS_10) ? 0x03FFu : 0xFFFFu;
+        unsigned mask = (unsigned)img->full_scale;   /* 低 N 位有效 */
         for (long i = 0; i < total; i++) {
             unsigned b0 = buf[2 * i];           /* 文件第 1 字节 */
             unsigned b1 = buf[2 * i + 1];       /* 文件第 2 字节 */
@@ -172,9 +176,8 @@ static ItStatus load_binary(const char *path, const ItRawFormat *fmt,
 ItStatus it_raw_load(const char *path, const ItRawFormat *fmt,
                      int prefer_ascii, ItImage *img)
 {
-    if (!path || !fmt || !img || fmt->width <= 0 || fmt->height <= 0)
-        return IT_E_PARAM;
-    if (fmt->bits != IT_BITS_8 && fmt->bits != IT_BITS_10 && fmt->bits != IT_BITS_16)
+    if (!path || !fmt || !img || fmt->width <= 0 || fmt->height <= 0 ||
+        !it_bits_valid(fmt->bits))
         return IT_E_PARAM;
     if (fmt->dummy_rows < 0 || fmt->dummy_cols < 0 ||
         fmt->dummy_rows >= fmt->height || fmt->dummy_cols >= fmt->width)
