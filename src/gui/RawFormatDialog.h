@@ -10,15 +10,26 @@ class QSpinBox;
 class QComboBox;
 class QRadioButton;
 class QDialogButtonBox;
+class QLabel;
 
 class RawFormatDialog : public QDialog {
     Q_OBJECT
 public:
-    explicit RawFormatDialog(ItRawFormat &fmt, QWidget *parent = nullptr);
+    /* fileSize：RAW 文件字节数。>0 时按「文件长度 ÷ (宽 × 每像素字节)」自动
+     * 推算高度（位深或宽度一变即重算）；ASCII .dat 等文本格式传 0 关闭。*/
+    explicit RawFormatDialog(ItRawFormat &fmt, qint64 fileSize = 0,
+                             QWidget *parent = nullptr);
     void applyToFormat();
 
+private slots:
+    void updateAutoHeight();      /* 位深 / 宽度变化 → 重算 V size */
+
 private:
+    void syncKnownSize();         /* 宽高匹配已知分辨率时联动下拉框 */
+
     ItRawFormat &m_fmt;
+    qint64      m_fileSize;
+    QLabel      *m_fileSizeLabel;
     QComboBox   *m_bits;
     QComboBox   *m_pattern;
     QComboBox   *m_knownSizes;

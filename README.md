@@ -8,20 +8,20 @@
 | 功能 | 原程序出处 | 复刻实现 |
 |---|---|---|
 | 打开 RAW（.raw/.byr/.dat/.sraw） | Open(raw) 菜单 + Raw Format 对话框 | `core/raw_loader.c` + `gui/RawFormatDialog` |
-| 位深 8/10/12/14/16（9~16bit 为 2 字节容器取低 N 位）、字节序 LH/HL、已知分辨率推断 | DIALOG 182 / .data 内置表 | `raw_loader.c` + `gui/RawFormatDialog` |
+| 位深 8/10/12/14/16（9~16bit 为 2 字节容器取低 N 位）、字节序 LH/HL、已知分辨率推断、按文件长度自动推算高度 | DIALOG 182 / .data 内置表 | `raw_loader.c` + `gui/RawFormatDialog` |
 | Bayer 排列 RGGB/GRBG/GBRG/BGGR | PAT_SEL 参数 | `core/bayer.c` |
 | ISP 流水线（钳位→白平衡→Shading→BPR→GRGB→二级增益→矩阵→Gamma→Y） | 0x404d20 驱动 + ~200 个 ISP_P1 参数 | `core/isp_pipeline.c` + `gui/IspPanelDialog` |
 | 阶段调试转储（00_d_clamp_out…12_shade_y） | 0x40d110（P2 ASCII PPM / raw） | `isp_pipeline.c` 内置 dump |
 | 直方图 / Mean / Std / SNR / 摘要导出 | 0x4338b0 hist_summary.txt | `core/analysis.c` + `gui/AnalysisDialog` |
 | CSV 统计导出（替代 Excel OLE） | 0x44a220 Excel 自动化 | `core/analysis.c` `it_stat_write_csv` |
-| 缩放 / 1:1 / 像素取色（Bayer_%s of %s / RGBA） | 0x421850 | `gui/ImageView` |
+| Ctrl+滚轮以光标为锚缩放 / 1:1 / 右键拖动平移 / 像素取色（Bayer_%s of %s / RGBA / 原始 DN） | 0x427470 | `gui/ImageView` |
 | 拖拽打开文件（按扩展名分流 RAW/图像） | — | `gui/MainWindow` drag&drop |
 | known size 下拉（内置传感器尺寸表） | .data 内置分辨率表 | `gui/RawFormatDialog` |
 | Bypass ISP 原始预览（仅 demosaic 对比） | 原预览路径 | `gui/MainWindow` + `core/isp_pipeline.h` `it_isp_preview` |
 | 悬停放大镜（15×15 最近邻 ×10，可开关） | — | `gui/ImageView` |
 | 仿真：丢首行 N 行重解析 | sensor 断流调试场景 | `core/itypes.h` `it_image_crop` + `gui/MainWindow` 工具栏 |
 | 仿真：按任意 pattern 重解析 | PAT_SEL 错配调试 | `gui/MainWindow` 工具栏 |
-| 框选区域 SNR 掩码 | DIALOG 178 区域选择 | `gui/ImageView` + `core/analysis.c` |
+| 框选区域 SNR 掩码（框选后放大到该区域） | DIALOG 178 区域选择 | `gui/ImageView` + `core/analysis.c` |
 | RGB 前置滤波（绿中值 + Sigma 边缘保持） | rgb_prefilter 阶段 | `core/isp_pipeline.c` |
 | BPR 半径级联确认（3×3→15×15） | BPR_TH1/3/5/7 | `core/isp_pipeline.c` |
 | RAW dummy 行/列中心裁剪 | 1288×1032 等带 dummy 输出 | `core/raw_loader.c` |

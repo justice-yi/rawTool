@@ -58,9 +58,9 @@ QPointF ImageView::toImageCoord(const QPoint &widgetPos) const
 void ImageView::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    p.fillRect(rect(), QColor(40, 40, 40));
     if (m_image.isNull())
-        return;
+        return;         /* 无图：不填充，透出滚动区背景，启动即均匀空白 */
+    p.fillRect(rect(), QColor(40, 40, 40));
     p.setRenderHint(QPainter::SmoothPixmapTransform, m_zoom < 1.0);
     p.scale(m_zoom, m_zoom);
     p.drawImage(0, 0, m_image);
@@ -108,6 +108,13 @@ void ImageView::mouseMoveEvent(QMouseEvent *event)
 {
     m_cursorPos = event->pos();
     m_cursorInside = true;
+    if (m_panning) {                /* 右键拖动：位移量转交滚动条 */
+        QPoint d = event->pos() - m_panLast;
+        m_panLast = event->pos();
+        if (!d.isNull())
+            emit panRequested(-d.x(), -d.y());
+        return;
+    }
     QPointF ip = toImageCoord(event->pos());
     int x = int(ip.x()), y = int(ip.y());
     if (m_image.isNull() || x < 0 || y < 0 ||
@@ -138,6 +145,11 @@ void ImageView::leaveEvent(QEvent *event)
 
 void ImageView::mouseReleaseEvent(QMouseEvent *event)
 {
+    if (event->button() == Qt::RightButton && m_panning) {
+        m_panning = false;
+        unsetCursor();
+        return;
+    }
     if (event->button() == Qt::LeftButton && m_selecting) {
         m_selecting = false;
         if (m_selRect.width() < 2 || m_selRect.height() < 2) {
@@ -154,6 +166,12 @@ void ImageView::mouseReleaseEvent(QMouseEvent *event)
 
 void ImageView::mousePressEvent(QMouseEvent *event)
 {
+    if (event->button() == Qt::RightButton) {     /* 右键拖动平移 */
+        m_panning = true;
+        m_panLast = event->pos();
+        setCursor(Qt::ClosedHandCursor);
+        return;
+    }
     if (event->button() == Qt::LeftButton && !m_image.isNull()) {
         QPointF ip = toImageCoord(event->pos());
         int x = int(ip.x()), y = int(ip.y());
@@ -169,8 +187,15 @@ void ImageView::mousePressEvent(QMouseEvent *event)
 
 void ImageView::wheelEvent(QWheelEvent *event)
 {
+    /* 仅 Ctrl+滚轮缩放（触控板捏合同样映射为 Ctrl+滚轮）；普通滚轮放行给
+     * 滚动区做页面滚动。缩放锚点归 MainWindow（拥有滚动区）：请求信号携带
+     * 光标位置。 */
+    if (!(event->modifiers() & Qt::ControlModifier) ||
+        event->angleDelta().y() == 0) {
+        event->ignore();
+        return;
+    }
     double step = (event->angleDelta().y() > 0) ? 1.25 : 0.8;
-    /* 缩放锚点归 MainWindow（拥有滚动区）：请求信号携带光标位置 */
     emit zoomRequested(step, event->position().toPoint());
     event->accept();
 }

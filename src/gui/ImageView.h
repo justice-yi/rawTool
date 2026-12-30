@@ -16,6 +16,7 @@ public:
     void setRgbImage(const QImage &img);
     void setBayerPixelText(bool valid, int x, int y, const QString &patternName);
     void setZoom(double factor);
+    bool hasImage() const { return !m_image.isNull(); }
     void setLoupeEnabled(bool on) { m_loupeEnabled = on; update(); }
     bool loupeEnabled() const { return m_loupeEnabled; }
     void clearSelection();
@@ -26,8 +27,10 @@ signals:
     void pixelHovered(int x, int y, int r, int g, int b);
     void pixelClicked(int x, int y);
     void regionSelected(const QRect &roi);   /* 图像坐标 ROI */
+    /* Ctrl+滚轮缩放请求：MainWindow 以 widgetPos（控件坐标）为锚调整滚动 */
     void zoomRequested(double factor, const QPoint &widgetPos);
-    /* 滚轮缩放请求：MainWindow 以 widgetPos（控件坐标）为锚调整滚动 */
+    /* 右键拖动平移：MainWindow 按 dx/dy（滚动条应移动的增量）调整滚动 */
+    void panRequested(int dx, int dy);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -48,6 +51,8 @@ private:
     bool    m_selecting = false;
     QPoint  m_selStartImg;      /* 图像坐标 */
     QRect   m_selRect;          /* 当前框选（图像坐标，空=无）*/
+    bool    m_panning = false;  /* 右键按住拖动中 */
+    QPoint  m_panLast;          /* 拖动的上次位置（控件坐标）*/
     bool    m_loupeEnabled = true;
     QPoint  m_cursorPos;        /* 控件坐标（leaveEvent 后无效）*/
     bool    m_cursorInside = false;

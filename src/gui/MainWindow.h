@@ -19,6 +19,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;                /* 释放 POD 图像缓冲（非 QObject 成员）*/
     bool loadRawFile(const QString &path);    /* 供命令行/拖拽共用 */
     bool loadImageFile(const QString &path);
     void openAnalysisDialog();                /* 供命令行 --analysis 自动打开 */
@@ -45,6 +46,7 @@ protected:
 
 private:
     void applyZoom(double factor, const QPoint &anchorWidgetPos);
+    void zoomToRect(const QRect &r);       /* 框选区域放大到铺满视口 */
     void updateViewFromRgb();
     void updateStatusInfo();
 

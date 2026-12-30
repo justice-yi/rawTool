@@ -18,6 +18,7 @@
 #include <QMessageBox>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QWheelEvent>
 #include <QToolBar>
 #include <QSpinBox>
 #include <QComboBox>
@@ -31,6 +32,32 @@
 #include <QUrl>
 #include <cstring>
 #include <cstdlib>
+#include <functional>
+
+namespace {
+/* 滚动区：图像未铺满视口时，留白处的 Ctrl+滚轮同样缩放。
+ * Qt 默认把到达视口的 Ctrl+滚轮当横向滚动；视图控件只覆盖图像范围，
+ * 留白处的滚轮事件直接落到视口，须在这里拦截。 */
+class ViewScrollArea : public QScrollArea {
+public:
+    std::function<void(const QPoint &vpPos, bool zoomIn)> ctrlWheel;
+    /* (视口坐标, 是否放大) */
+
+protected:
+    bool viewportEvent(QEvent *e) override
+    {
+        if (e->type() == QEvent::Wheel && ctrlWheel) {
+            auto *we = static_cast<QWheelEvent *>(e);
+            if ((we->modifiers() & Qt::ControlModifier) &&
+                we->angleDelta().y() != 0) {
+                ctrlWheel(we->position().toPoint(), we->angleDelta().y() > 0);
+                return true;        /* 已处理，不再交给滚动区 */
+            }
+        }
+        return QScrollArea::viewportEvent(e);
+    }
+};
+} // namespace
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
@@ -39,7 +66,17 @@ MainWindow::MainWindow(QWidget *parent)
     setAcceptDrops(true);
 
     m_view = new ImageView;
-    m_scroll = new QScrollArea;
+    auto *scroll = new ViewScrollArea;
+    scroll->ctrlWheel = [this](const QPoint &vpPos, bool zoomIn) {
+        if (!m_view->hasImage())
+            return;
+        m_fitMode = false;
+        /* applyZoom 取视图控件坐标 = 视口坐标 + 滚动条偏移 */
+        applyZoom(zoomIn ? 1.25 : 0.8,
+                  vpPos + QPoint(m_scroll->horizontalScrollBar()->value(),
+                                 m_scroll->verticalScrollBar()->value()));
+    };
+    m_scroll = scroll;
     m_scroll->setWidget(m_view);
     m_scroll->setWidgetResizable(false);
     setCentralWidget(m_scroll);
@@ -48,15 +85,26 @@ MainWindow::MainWindow(QWidget *parent)
                 m_fitMode = false;   /* 手动滚轮缩放退出平铺模式 */
                 applyZoom(factor, pos);
             });
+    connect(m_view, &ImageView::panRequested, this, [this](int dx, int dy) {
+        m_scroll->horizontalScrollBar()->setValue(
+            m_scroll->horizontalScrollBar()->value() + dx);
+        m_scroll->verticalScrollBar()->setValue(
+            m_scroll->verticalScrollBar()->value() + dy);
+    });
 
     m_statusPix  = new QLabel(this);
     m_statusInfo = new QLabel(this);
     statusBar()->addWidget(m_statusPix, 1);
     statusBar()->addPermanentWidget(m_statusInfo);
+    /* 普通滚轮不再缩放，状态栏常驻操作入口提示 */
+    statusBar()->addPermanentWidget(new QLabel(
+        tr("Ctrl+Wheel: zoom at cursor | Right-drag: pan | "
+           "Drag a box: zoom to region | +/-: display gain")));
     connect(m_view, &ImageView::pixelHovered,
             this, &MainWindow::onPixelHovered);
+    /* 框选区域既作 SNR 掩码，也放大到刚好铺满视口 */
     connect(m_view, &ImageView::regionSelected, this,
-            [this](const QRect &roi) { m_roi = roi; });
+            [this](const QRect &roi) { m_roi = roi; zoomToRect(roi); });
 
     /* ---- 菜单（对应原 IDR_MAINFRAME 菜单 + 自定义 RAW 项）---- */
     QMenu *mFile = menuBar()->addMenu(tr("&File"));
@@ -154,6 +202,14 @@ MainWindow::MainWindow(QWidget *parent)
     if (m_fmt.dummy_cols < 0) m_fmt.dummy_cols = 0;
 }
 
+/* POD 图像缓冲不是 QObject，析构时须显式释放（否则消毒器在退出时报泄漏）*/
+MainWindow::~MainWindow()
+{
+    it_image_free(&m_bayer);
+    it_image_free(&m_simBayer);
+    it_rgb_free(&m_rgb);
+}
+
 /* ---------- 打开 RAW ---------- */
 void MainWindow::openRaw()
 {
@@ -177,15 +233,23 @@ bool MainWindow::loadRawFile(const QString &path)
                              it_status_str(st));
         return false;
     }
+    if (fmt.width <= 0) {
+        /* 文件长度对不上已知分辨率：沿用上次输入的宽度作为起点（原先此时
+         * 记忆的宽高被清零丢弃，只能从默认 640 重输），高度由对话框按文件
+         * 长度自动推算 */
+        fmt.width  = m_fmt.width;
+        fmt.height = m_fmt.height;
+    }
 
-    RawFormatDialog dlg(fmt, this);
+    const bool ascii = path.endsWith(".dat", Qt::CaseInsensitive);
+    /* 把文件长度交给对话框：按位深与宽度自动推算高度（文本 .dat 不适用）*/
+    RawFormatDialog dlg(fmt, ascii ? 0 : QFileInfo(path).size(), this);
     if (dlg.exec() != QDialog::Accepted)
         return false;
     dlg.applyToFormat();
 
-    int ascii = (path.endsWith(".dat", Qt::CaseInsensitive)) ? 1 : 0;
     ItImage img;
-    st = it_raw_load(path.toLocal8Bit().constData(), &fmt, ascii, &img);
+    st = it_raw_load(path.toLocal8Bit().constData(), &fmt, ascii ? 1 : 0, &img);
     if (st != IT_OK) {
         QMessageBox::warning(this, tr("File Open Error"), it_status_str(st));
         return false;
@@ -322,18 +386,55 @@ void MainWindow::applyZoom(double factor, const QPoint &anchorWidgetPos)
     if (newZoom == oldZoom)
         return;
 
-    QPoint anchor = anchorWidgetPos;
+    /* 锚点：ImageView 控件坐标（图像坐标 = 控件坐标 ÷ 缩放）。滚动后控件
+     * 坐标 ≠ 视口坐标，须减去滚动条偏移才能判断是否在视口内、以及换算缩放后
+     * 的滚动位置。调用方传 (-1,-1) 或锚点落在视口外时取视口中心。 */
     QSize vp = m_scroll->viewport()->size();
-    if (anchor.x() < 0 || anchor.y() < 0 ||
-        anchor.x() > vp.width() || anchor.y() > vp.height())
-        anchor = QPoint(vp.width() / 2, vp.height() / 2);
+    QPoint scroll(m_scroll->horizontalScrollBar()->value(),
+                  m_scroll->verticalScrollBar()->value());
+    QPoint anchorV = anchorWidgetPos - scroll;        /* 视口坐标 */
+    QPoint anchorW = anchorWidgetPos;                 /* 控件坐标 */
+    if (anchorW.x() < 0 || anchorW.y() < 0 ||
+        anchorV.x() < 0 || anchorV.y() < 0 ||
+        anchorV.x() > vp.width() || anchorV.y() > vp.height()) {
+        anchorV = QPoint(vp.width() / 2, vp.height() / 2);
+        anchorW = anchorV + scroll;
+    }
 
-    /* 锚点处的图像坐标在缩放前后都映射到同一控件位置 */
-    double imgX = anchor.x() / oldZoom;
-    double imgY = anchor.y() / oldZoom;
+    /* 锚点处的图像坐标在缩放前后都落在同一视口位置（滚动位置四舍五入，
+     * 截断会在缩小时引入最大 1 像素的锚点漂移）*/
     m_view->setZoom(newZoom);
-    m_scroll->horizontalScrollBar()->setValue(int(imgX * newZoom - anchor.x()));
-    m_scroll->verticalScrollBar()->setValue(int(imgY * newZoom - anchor.y()));
+    m_scroll->horizontalScrollBar()->setValue(
+        qRound(anchorW.x() / oldZoom * newZoom - anchorV.x()));
+    m_scroll->verticalScrollBar()->setValue(
+        qRound(anchorW.y() / oldZoom * newZoom - anchorV.y()));
+}
+
+/* 框选放大：把图像坐标矩形放大到刚好铺满视口（四周留边，框线可见）；
+     * 受缩放上下限约束后仍小于视口时居中。同时退出平铺模式。 */
+void MainWindow::zoomToRect(const QRect &r)
+{
+    if (r.width() < 1 || r.height() < 1)
+        return;
+    const int M = 8;                                /* 留边像素 */
+    QSize vp = m_scroll->viewport()->size() - QSize(2 * M, 2 * M);
+    if (vp.width() < 1 || vp.height() < 1)
+        vp = m_scroll->viewport()->size();
+    double z = qMin(double(vp.width()) / r.width(),
+                    double(vp.height()) / r.height());
+    if (z < 0.05) z = 0.05;
+    if (z > 40.0) z = 40.0;
+    m_fitMode = false;
+    m_view->setZoom(z);
+
+    int x = int(r.x() * z) - M;
+    int y = int(r.y() * z) - M;
+    if (r.width() * z < vp.width())
+        x -= int((vp.width() - r.width() * z) / 2);
+    if (r.height() * z < vp.height())
+        y -= int((vp.height() - r.height() * z) / 2);
+    m_scroll->horizontalScrollBar()->setValue(x);
+    m_scroll->verticalScrollBar()->setValue(y);
 }
 
 void MainWindow::zoomIn()    { m_fitMode = false; applyZoom(1.25, QPoint(-1, -1)); }

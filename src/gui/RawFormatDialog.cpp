@@ -10,9 +10,10 @@
 #include <QGroupBox>
 #include <QDialogButtonBox>
 #include <QPushButton>
+#include <QLabel>
 
-RawFormatDialog::RawFormatDialog(ItRawFormat &fmt, QWidget *parent)
-    : QDialog(parent), m_fmt(fmt)
+RawFormatDialog::RawFormatDialog(ItRawFormat &fmt, qint64 fileSize, QWidget *parent)
+    : QDialog(parent), m_fmt(fmt), m_fileSize(fileSize)
 {
     setWindowTitle(tr("Raw Format"));
     setMinimumWidth(300);
@@ -20,6 +21,7 @@ RawFormatDialog::RawFormatDialog(ItRawFormat &fmt, QWidget *parent)
     QVBoxLayout *v = new QVBoxLayout(this);
     QFormLayout *f = new QFormLayout;
 
+    m_fileSizeLabel = new QLabel;
     m_bits = new QComboBox;
     m_bits->addItem("10 bit", int(IT_BITS_10));
     m_bits->addItem("12 bit", int(IT_BITS_12));
@@ -51,10 +53,26 @@ RawFormatDialog::RawFormatDialog(ItRawFormat &fmt, QWidget *parent)
                 if (i < 0) return;
                 int kw2[32], kh2[32];
                 it_raw_known_sizes(kw2, kh2, 32);
+                /* 显式选用已知尺寸：宽高成对生效，不让自动高度覆盖用户选择 */
+                m_width->blockSignals(true);
                 m_width->setValue(kw2[i]);
+                m_width->blockSignals(false);
                 m_height->setValue(kh2[i]);
             });
 
+    /* 位深 / 宽度变化 → 按文件长度重算高度；宽高变化 → known size 下拉联动 */
+    connect(m_bits, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, &RawFormatDialog::updateAutoHeight);
+    connect(m_width, qOverload<int>(&QSpinBox::valueChanged),
+            this, &RawFormatDialog::updateAutoHeight);
+    connect(m_width, qOverload<int>(&QSpinBox::valueChanged),
+            this, &RawFormatDialog::syncKnownSize);
+    connect(m_height, qOverload<int>(&QSpinBox::valueChanged),
+            this, &RawFormatDialog::syncKnownSize);
+    m_width->setToolTip(tr("V size is derived from the file: "
+                           "file size / (H size x bytes per pixel)"));
+
+    f->addRow(tr("file size"), m_fileSizeLabel);
     f->addRow(tr("known size"), m_knownSizes);
     f->addRow(tr("bit resolution"), m_bits);
     f->addRow(tr("Bayer Pattern"),  m_pattern);
@@ -88,6 +106,53 @@ RawFormatDialog::RawFormatDialog(ItRawFormat &fmt, QWidget *parent)
     m_dummyRows->setValue(m_fmt.dummy_rows);
     m_dummyCols->setValue(m_fmt.dummy_cols);
     (m_fmt.order == IT_BYTEORDER_HL ? m_hl : m_lh)->setChecked(true);
+    updateAutoHeight();         /* 初值就位后再按文件长度定高度 */
+    syncKnownSize();
+}
+
+/* 按文件长度自动推算高度：V size = 文件字节数 ÷ (H size × 每像素字节)。
+ * 除不尽（位深或宽度选错、文件带帧头/行填充）时保留现值并提示。 */
+void RawFormatDialog::updateAutoHeight()
+{
+    if (m_fileSize <= 0) {
+        m_fileSizeLabel->setText(tr("n/a"));
+        return;
+    }
+    int bpp = it_bits_bytes_per_pixel(m_bits->currentData().toInt());
+    qint64 rowBytes = qint64(m_width->value()) * bpp;
+    qint64 rows = rowBytes > 0 ? m_fileSize / rowBytes : 0;
+    if (rows > 0 && rows * rowBytes == m_fileSize) {
+        m_fileSizeLabel->setText(tr("%1 bytes  =  %2 x %3 x %4")
+                                 .arg(m_fileSize).arg(m_width->value())
+                                 .arg(rows).arg(bpp));
+        m_fileSizeLabel->setStyleSheet(QString());
+        m_fileSizeLabel->setToolTip(QString());
+        m_height->setValue(int(qMin(rows, qint64(m_height->maximum()))));
+    } else {
+        m_fileSizeLabel->setText(tr("%1 bytes  (not a multiple of %2 x %3)")
+                                 .arg(m_fileSize).arg(m_width->value()).arg(bpp));
+        m_fileSizeLabel->setStyleSheet(QStringLiteral("color: #b25000;"));
+        m_fileSizeLabel->setToolTip(tr("File size does not match H size x bytes "
+                                       "per pixel: check bit resolution / H size, "
+                                       "or the file has header/padding"));
+    }
+}
+
+/* 宽高与已知分辨率表匹配时下拉框联动选中，否则回到 custom */
+void RawFormatDialog::syncKnownSize()
+{
+    int kw[32], kh[32];
+    int n = it_raw_known_sizes(kw, kh, 32);
+    int idx = 0;                            /* 第 0 项为 custom */
+    for (int i = 0; i < n; i++) {
+        if (kw[i] == m_width->value() && kh[i] == m_height->value()) {
+            idx = i + 1;
+            break;
+        }
+    }
+    m_knownSizes->blockSignals(true);
+    m_knownSizes->setCurrentIndex(idx);
+    m_knownSizes->blockSignals(false);
 }
 
 void RawFormatDialog::applyToFormat()
