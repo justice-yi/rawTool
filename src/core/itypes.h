@@ -59,6 +59,8 @@ typedef struct {
     ItBayerPattern pattern;
     int          dummy_rows;/* 裁掉的 dummy 行总数（上下各半）*/
     int          dummy_cols; /* 裁掉的 dummy 列总数（左右各半）*/
+    int          special;    /* byr 特殊排列（原对话框的 byr 复选框）：2 字节不按
+                              * 高字节×256+低字节 拼，而按 低字节×4+高字节 组合 */
 } ItRawFormat;
 
 /* ---- 16bit 单通道平面（ISP 全程的数据载体，对应原 +0x7c/+0x80 缓冲）---- */
@@ -77,13 +79,22 @@ typedef struct {
 } ItRgb;
 
 /* ---- RAW 显示映射：只决定 DN → 屏幕灰阶的换算，不改数据本身 ----
- *   g = 255 * clamp((DN - black) / (white - black), 0, 1) ^ (1 / gamma)
- *   线性（black=0, white=满量程, gamma=1）即 v*255/满量程。 */
+ *   拉伸（IT_DISP_STRETCH）：
+ *     g = 255 * clamp((DN - black) / (white - black), 0, 1) ^ (1 / gamma)
+ *     线性（black=0, white=满量程, gamma=1）即 v*255/满量程。
+ *   原版换算（IT_DISP_ITOOL）：复刻原程序加载时的 g = (v >> (位深-8)) & 0xFF，
+ *     black/white/gamma 不参与。它保留 v>>位深 的低几位对应的差异，暗部噪声
+ *     在原版里就是靠这一步显示出来的。 */
+typedef enum {
+    IT_DISP_STRETCH = 0,
+    IT_DISP_ITOOL   = 1
+} ItDisplayKind;
 
 typedef struct {
     int    black;     /* 显示黑电平（DN）：≤ black 显示为 0 */
     int    white;     /* 显示白电平（DN）：≥ white 显示为 255，须 > black */
     double gamma;     /* 显示 gamma（>0），1.0 = 线性 */
+    ItDisplayKind kind;
 } ItDisplayMap;
 
 /* ---- 统计结果（对应原对象 0x10d0.. Mean/Std/Max/Min/SNR 区）---- */

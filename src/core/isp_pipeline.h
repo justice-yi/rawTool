@@ -39,6 +39,12 @@ ItStatus it_isp_preview(const ItImage *bayer_in, const ItDisplayMap *map,
 /* 显示映射默认值：线性（black=0, white=满量程, gamma=1.0，拉伸类）*/
 void it_display_linear(const ItImage *bayer, ItDisplayMap *map);
 
+/* 原版 ImageTool 的显示换算（复刻原 Raw 加载器存图的那一步）：
+ * g = (v >> (位深-8)) & 0xFF。it_display_itool_shift 给出右移位数；
+ * it_display_itool 把映射切成该类（黑白电平 / gamma 字段置为线性档但不参与）。 */
+int  it_display_itool_shift(const ItImage *bayer);
+void it_display_itool(const ItImage *bayer, ItDisplayMap *map);
+
 /* 自动黑白电平：black/white 取全图 DN 直方图的 lo_pct / hi_pct 百分位
  * （0=min，100=max），把画面实际占用的范围拉开到 0..255；gamma 保持不变。
  * 退化为单值图像时至少留 1 DN 的显示范围。 */

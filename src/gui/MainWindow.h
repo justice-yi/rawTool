@@ -41,6 +41,7 @@ private slots:
     void onPixelHovered(int x, int y, int r, int g, int b);
     void displayLinear();           /* 显示映射复位：线性 0..满量程，gamma 1 */
     void displayAuto();             /* 显示映射：自动黑白电平（百分位）*/
+    void displayItool();            /* 显示映射：原版 ImageTool 换算 g=(DN>>(位深-8))&0xFF */
     void scaleDisplayGain(double factor);   /* 显示增益 ×factor（+ / - 键）*/
 
 protected:
@@ -56,6 +57,7 @@ private:
     void setupDisplayBar();                /* 显示映射工具栏 */
     void setDisplayMap(const ItDisplayMap &map, bool autoLevels);
     void syncDisplayControls();            /* m_disp → 控件 / 状态栏（不回触发）*/
+    void updateZoomStatus();               /* 缩放比例：<1:1 时提示屏幕像素是多像素平均 */
     /* 工具栏控件值 → 显示映射 → 重绘。moved：0 = 黑电平被改，1 = 白电平被改，
      * 2 = 仅 gamma —— 黑白电平相交时据此决定哪一个让开 */
     void applyDisplayControls(int moved);
@@ -65,6 +67,7 @@ private:
     QLabel    *m_statusPix;
     QLabel    *m_statusInfo;
     QLabel    *m_statusDisp;               /* 状态栏：当前显示映射 */
+    QLabel    *m_statusZoom = nullptr;     /* 状态栏：缩放比例（<100% 橙色提示）*/
 
     QToolBar       *m_dispBar = nullptr;   /* 显示映射工具栏（仅 RAW 预览时可用）*/
     QSpinBox       *m_dispBlack = nullptr; /* 显示黑电平（DN）*/

@@ -33,6 +33,8 @@ signals:
     void regionSelected(const QRect &roi);   /* 图像坐标 ROI */
     /* Ctrl+滚轮缩放请求：MainWindow 以 widgetPos（控件坐标）为锚调整滚动 */
     void zoomRequested(double factor, const QPoint &widgetPos);
+    /* 缩放比例已变（setZoom 之后）：MainWindow 据此刷新状态栏 */
+    void zoomChanged(double factor);
     /* 右键拖动平移：MainWindow 按 dx/dy（滚动条应移动的增量）调整滚动 */
     void panRequested(int dx, int dy);
 
@@ -49,6 +51,7 @@ private:
     QPointF toImageCoord(const QPoint &widgetPos) const;
 
     QImage  m_image;
+    QImage  m_scaled;         /* 缩小显示用的面积平均结果（按当前缩放比缓存）*/
     double  m_zoom = 1.0;
     bool    m_pixelExact = false;   /* 见 setPixelExact */
     bool    m_hasBayerText = false;

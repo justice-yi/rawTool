@@ -8,7 +8,7 @@
 | 功能 | 原程序出处 | 复刻实现 |
 |---|---|---|
 | 打开 RAW（.raw/.byr/.dat/.sraw） | Open(raw) 菜单 + Raw Format 对话框 | `core/raw_loader.c` + `gui/RawFormatDialog` |
-| 位深 8/10/12/14/16（9~16bit 为 2 字节容器取低 N 位）、字节序 LH/HL、已知分辨率推断、按文件长度自动推算高度 | DIALOG 182 / .data 内置表 | `raw_loader.c` + `gui/RawFormatDialog` |
+| 位深 8/10/12/14/16（9~16bit 为 2 字节容器取低 N 位）、字节序 LH/HL、**byr 特殊排列**（低字节×4 + 高字节，原版 Order 组的 byr 复选框）、已知分辨率推断、按文件长度自动推算高度 | DIALOG 182 / .data 内置表 | `raw_loader.c` + `gui/RawFormatDialog` |
 | Bayer 排列 RGGB/GRBG/GBRG/BGGR | PAT_SEL 参数 | `core/bayer.c` |
 | ISP 流水线（钳位→白平衡→Shading→BPR→GRGB→二级增益→矩阵→Gamma→Y） | 0x404d20 驱动 + ~200 个 ISP_P1 参数 | `core/isp_pipeline.c` + `gui/IspPanelDialog`（默认不运行，View → Run ISP pipeline 打开） |
 | 阶段调试转储（00_d_clamp_out…12_shade_y） | 0x40d110（P2 ASCII PPM / raw） | `isp_pipeline.c` 内置 dump |
@@ -17,8 +17,9 @@
 | Ctrl+滚轮以光标为锚缩放 / 1:1 / 右键拖动平移 / 像素取色（Bayer_%s of %s / RGBA / 原始 DN） | 0x427470 | `gui/ImageView` |
 | 拖拽打开文件（按扩展名分流 RAW/图像） | — | `gui/MainWindow` drag&drop |
 | known size 下拉（内置传感器尺寸表） | .data 内置分辨率表 | `gui/RawFormatDialog` |
-| **RAW 原始预览（默认）**：逐像素转灰度，不去马赛克、不跑 ISP；放大不插值；需要时再打开 ISP 流水线 | 原预览路径 | `gui/MainWindow` + `core/isp_pipeline.h` `it_isp_preview` |
-| **显示映射**：黑电平 / 白电平 / Gamma / 增益档 ×1~×128、Auto（0.1%/99.9% 百分位）、Linear（默认）。只改 DN→灰阶的换算，数据不动。快捷键 `Alt+0` / `Alt+A` / `+` `=` `Alt+↑` / `Alt+↓` | — | `core/itypes.h` `ItDisplayMap` + `core/isp_pipeline.h` `it_display_*` + `gui/MainWindow` 工具栏 |
+| **RAW 原始预览（默认）**：逐像素转灰度，不去马赛克、不跑 ISP；以 1:1 打开，放大不插值；需要时再打开 ISP 流水线 | 原预览路径 | `gui/MainWindow` + `core/isp_pipeline.h` `it_isp_preview` |
+| **显示映射**：默认 **ImageTool**（与原版加载时完全一致的换算 `gray = (DN >> (位深-8)) & 0xFF`）；另有黑电平 / 白电平 / Gamma / 增益档 ×1~×128、Auto（0.1%/99.9% 百分位）、Linear。只改 DN→灰阶的换算，数据不动。快捷键 `Alt+1` / `Alt+0` / `Alt+A` / `+` `=` `Alt+↑` / `Alt+↓` | 原程序加载时固定 `(byte)(v >> (位深-8))`（见模块文档 §2.3） | `core/itypes.h` `ItDisplayMap` + `core/isp_pipeline.h` `it_display_*` + `gui/MainWindow` 工具栏 |
+| **缩小显示 = 面积平均**：缩放低于 100% 时每个原始像素都按覆盖比例参与（四舍五入），不抽点、无假花纹；状态栏显示缩放比并提示 | — | `gui/ImageView` |
 | 悬停放大镜（15×15 最近邻 ×10，可开关） | — | `gui/ImageView` |
 | 仿真：丢首行 N 行重解析 | sensor 断流调试场景 | `core/itypes.h` `it_image_crop` + `gui/MainWindow` 工具栏 |
 | 仿真：按任意 pattern 重解析 | PAT_SEL 错配调试 | `gui/MainWindow` 工具栏 |
@@ -31,6 +32,15 @@
 | BMP/PPM/RAW16 保存 | Supported Files 过滤器 | `core/imgio.c` |
 
 模块说明与逆向证据详见 **[docs/模块流程文档.md](docs/模块流程文档.md)**。
+
+> **要和原版 ImageTool 看到一样的画面**：打开 RAW 时把 Raw Format 对话框里的参数选成和
+> 原版一样——这张 12bit 暗图在原版里是 **12 bit + LH + 勾选 `byr`**。`byr` 让两字节按
+> "低字节×4 + 高字节"组合，再 `>> 4`，屏幕灰度每 4 DN 变一级（普通 12bit 是每 16 DN
+> 一级），黑区的噪点才显示得出来。实测这张图：默认档 1:1 的画面与从运行中的原版进程
+> 转储出的图像逐像素一致（0 / 8,294,400 不同）。普通 12bit 不勾 `byr` 时，暗部 DN 256~271
+> 只落在灰度 16/17 两档，肉眼是一片平的——这是数据本身在此换算下的样子，不是数据丢了
+> （取色读数始终是原始值）。RAW 默认 1:1 打开（和原版一样）；缩小时每个原始像素按覆盖
+> 比例参与平均，状态栏会提示当前不是逐像素显示。
 
 ## 构建
 

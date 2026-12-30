@@ -400,6 +400,98 @@ int main(void)
         it_image_free(&dark);
     }
 
+    /* 3i. 原版换算 + byr 特殊排列（复刻原 Raw 加载器 0x4207e0）：两字节 → 像素
+     *     值的四种排列，显示 g = (v >>(位深-8)) & 0xFF；同一组黑电平附近的
+     *     字节，普通 12bit 只显示成 16/17 两档，byr + 原版换算分出 0/1/2/3 */
+    {
+        /* b0 为文件中先出现的字节 */
+        ItRawFormat f = { IT_BITS_12, IT_BYTEORDER_LH, 6, 1, IT_PAT_RGGB, 0, 0, 0 };
+        require(it_raw_pair_value(&f, 0x34, 0x12) == 0x1234, "pair LH");
+        f.order = IT_BYTEORDER_HL;
+        require(it_raw_pair_value(&f, 0x34, 0x12) == 0x3412, "pair HL");
+        f.special = 1;                    /* byr：低字节×4 + 高字节 */
+        require(it_raw_pair_value(&f, 0x34, 0x12) == 0x12 * 4u + 0x34, "pair byr HL");
+        f.order = IT_BYTEORDER_LH;
+        require(it_raw_pair_value(&f, 0x34, 0x12) == 0x34 * 4u + 0x12, "pair byr LH");
+
+        /* 黑电平 256 附近的 DN 256/259/260/263/264/271，低字节在前存放 */
+        static const unsigned char px[6][2] = {
+            { 0x00, 0x01 }, { 0x03, 0x01 }, { 0x04, 0x01 },
+            { 0x07, 0x01 }, { 0x08, 0x01 }, { 0x0F, 0x01 } };
+        FILE *fp = fopen("test_byr.raw", "wb");
+        require(fp != NULL, "byr file create");
+        require(fwrite(px, 1, sizeof px, fp) == sizeof px, "byr file write");
+        fclose(fp);
+
+        /* byr：像素值 = 低字节×4 + 高字节（1/13/17/29/33/61），
+         * 原版换算 >>4 → 0/0/1/1/2/3，暗部差异保留 */
+        static const int wantByr[6] = { 1, 13, 17, 29, 33, 61 };
+        static const int wantItool[6] = { 0, 0, 1, 1, 2, 3 };
+        ItRawFormat fb = { IT_BITS_12, IT_BYTEORDER_LH, 6, 1, IT_PAT_RGGB, 0, 0, 1 };
+        ItImage rb;
+        expect(it_raw_load("test_byr.raw", &fb, 0, &rb), "byr load");
+        require(rb.full_scale == 4095, "byr range");
+        for (int i = 0; i < 6; i++)
+            require(rb.data[i] == wantByr[i], "byr pixel value");
+
+        ItDisplayMap dmap;
+        it_display_itool(&rb, &dmap);
+        require(dmap.kind == IT_DISP_ITOOL && dmap.black == 0 &&
+                dmap.white == 4095 && dmap.gamma == 1.0, "itool map defaults");
+        require(it_display_itool_shift(&rb) == 4, "itool shift 12bit");
+        ItRgb ri;
+        expect(it_isp_preview(&rb, &dmap, &ri), "preview itool");
+        for (int i = 0; i < 6; i++)
+            require(ri.data[i * 3] == wantItool[i] &&
+                    ri.data[i * 3 + 1] == wantItool[i] &&
+                    ri.data[i * 3 + 2] == wantItool[i], "itool dark-area levels");
+        /* 原版换算不看黑白电平 / gamma：改了也不报错、结果不变 */
+        dmap.black = 5; dmap.white = 10; dmap.gamma = 2.0;
+        it_rgb_free(&ri);
+        expect(it_isp_preview(&rb, &dmap, &ri), "preview itool ignores levels");
+        require(ri.data[2 * 3] == 1 && ri.data[5 * 3] == 3,
+                "itool ignores black/white/gamma");
+
+        /* 同样字节按普通 12bit 读：DN 256..271，原版换算全是 16；线性档也
+         * 只有 16/17 两档（≥266 为 17），暗部差异都看不出来 */
+        static const int wantLinPlain[6] = { 16, 16, 16, 16, 16, 17 };
+        it_rgb_free(&ri);
+        it_image_free(&rb);
+        fb.special = 0;
+        expect(it_raw_load("test_byr.raw", &fb, 0, &rb), "plain 12bit load");
+        require(rb.data[0] == 256 && rb.data[5] == 271, "plain pixel value");
+        it_display_itool(&rb, &dmap);
+        expect(it_isp_preview(&rb, &dmap, &ri), "preview itool plain");
+        it_display_linear(&rb, &dmap);
+        require(dmap.kind == IT_DISP_STRETCH, "linear map kind");
+        ItRgb rl;
+        expect(it_isp_preview(&rb, &dmap, &rl), "preview linear plain");
+        for (int i = 0; i < 6; i++)
+            require(ri.data[i * 3] == 16 && rl.data[i * 3] == wantLinPlain[i],
+                    "plain 12bit is flat at black level");
+        it_rgb_free(&ri);
+        it_rgb_free(&rl);
+        remove("test_byr.raw");
+
+        /* 右移位数随位深：8/10/14/16bit 分别 >>0/>>2/>>6/>>8，满量程为白、
+         * 半量程为 127 */
+        static const long scales[4] = { 255, 1023, 16383, 65535 };
+        static const int wantShift[4] = { 0, 2, 6, 8 };
+        for (int k = 0; k < 4; k++) {
+            rb.full_scale = (int)scales[k];
+            rb.data[0] = (uint16_t)scales[k];
+            rb.data[1] = (uint16_t)(scales[k] / 2);
+            require(it_display_itool_shift(&rb) == wantShift[k],
+                    "itool shift follows bit depth");
+            it_display_itool(&rb, &dmap);
+            expect(it_isp_preview(&rb, &dmap, &ri), "preview itool scales");
+            require(ri.data[0] == 255 && ri.data[3] == 127,
+                    "itool full/half scale per depth");
+            it_rgb_free(&ri);
+        }
+        it_image_free(&rb);
+    }
+
     /* 3f. 最近邻 demosaic 必须填满三通道（内部像素）*/
     {
         ItRgb nn;

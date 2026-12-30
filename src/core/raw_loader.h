@@ -30,6 +30,11 @@ ItStatus it_raw_load(const char *path, const ItRawFormat *fmt,
  * 仅当 width/height 尚未指定（<=0）时推断。 */
 ItStatus it_raw_guess_format(const char *path, ItRawFormat *fmt);
 
+/* 两字节容器 → 像素值（b0 为文件中先出现的字节）：普通排列按 LH/HL 字节序拼成
+ * 高字节×256 + 低字节；fmt->special（byr 特殊排列）时为 低字节×4 + 高字节。
+ * 加载器只用它组合，再取位深范围内的低 N 位。 */
+unsigned it_raw_pair_value(const ItRawFormat *fmt, unsigned b0, unsigned b1);
+
 /* 已知分辨率表（供 GUI 下拉框复用） */
 int it_raw_known_sizes(int *out_w, int *out_h, int max_entries);
 

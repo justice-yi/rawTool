@@ -119,6 +119,19 @@ static ItStatus load_ascii_dat(const char *path, const ItRawFormat *fmt,
     return IT_OK;
 }
 
+/* 两字节容器 → 像素值（复刻原程序通用 Raw 加载器 0x4207e0 的四种排列；
+ * b0 为文件中先出现的字节）：
+ *   普通排列：按 LH/HL 字节序拼成 高字节×256 + 低字节；
+ *   byr 特殊排列：低字节×4 + 高字节 —— 高字节只占 2 位的权重，等价于把两字节
+ *   当成 10bit 位宽拼接（数值范围 0..1275）。12bit 暗部数据这样拼完再 >>4，
+ *   屏幕灰度只随低字节变化，分辨率是 >>4 的 4 倍，暗部噪声因此显示得出来。 */
+unsigned it_raw_pair_value(const ItRawFormat *fmt, unsigned b0, unsigned b1)
+{
+    unsigned lo = (fmt->order == IT_BYTEORDER_HL) ? b1 : b0;
+    unsigned hi = (fmt->order == IT_BYTEORDER_HL) ? b0 : b1;
+    return fmt->special ? lo * 4u + hi : (hi << 8) | lo;
+}
+
 /* 二进制加载：8bit 直接扩展；10/12/14/16bit 按字节排列组合后取低 N 位 */
 static ItStatus load_binary(const char *path, const ItRawFormat *fmt,
                             ItImage *img)
@@ -158,13 +171,7 @@ static ItStatus load_binary(const char *path, const ItRawFormat *fmt,
         }
         unsigned mask = (unsigned)img->full_scale;   /* 低 N 位有效 */
         for (long i = 0; i < total; i++) {
-            unsigned b0 = buf[2 * i];           /* 文件第 1 字节 */
-            unsigned b1 = buf[2 * i + 1];       /* 文件第 2 字节 */
-            unsigned v;
-            if (fmt->order == IT_BYTEORDER_HL)  /* HL：高字节在前 */
-                v = (b0 << 8) | b1;
-            else                                /* LH：低字节在前 */
-                v = (b1 << 8) | b0;
+            unsigned v = it_raw_pair_value(fmt, buf[2 * i], buf[2 * i + 1]);
             img->data[i] = (uint16_t)(v & mask);
         }
         free(buf);

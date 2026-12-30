@@ -1,5 +1,5 @@
 /* RawFormatDialog.h - RAW 打开参数（复刻 DIALOG 182 "Raw Format"：
- * 位深 8~16 按钮组、H size / V size、HL/LH 字节序、Bayer 排列）*/
+ * 位深 8~16 按钮组、H size / V size、HL/LH 字节序 + byr 特殊排列、Bayer 排列）*/
 #ifndef RAWFORMATDIALOG_H
 #define RAWFORMATDIALOG_H
 
@@ -9,6 +9,7 @@
 class QSpinBox;
 class QComboBox;
 class QRadioButton;
+class QCheckBox;
 class QDialogButtonBox;
 class QLabel;
 
@@ -34,6 +35,7 @@ private:
     QComboBox   *m_pattern;
     QComboBox   *m_knownSizes;
     QRadioButton *m_lh, *m_hl;
+    QCheckBox    *m_byr;
     QSpinBox    *m_width, *m_height;
     QSpinBox    *m_dummyRows, *m_dummyCols;
 };

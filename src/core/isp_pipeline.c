@@ -513,6 +513,28 @@ void it_display_linear(const ItImage *bayer, ItDisplayMap *map)
     map->black = 0;
     map->white = fs;
     map->gamma = 1.0;
+    map->kind = IT_DISP_STRETCH;
+}
+
+/* 原版换算的右移位数 = 位深 - 8：量程 (1<<bits)-1 的有效位数即位深 */
+int it_display_itool_shift(const ItImage *bayer)
+{
+    unsigned fs = (bayer && bayer->full_scale > 0) ? (unsigned)bayer->full_scale
+                                                   : 1023u;
+    int bits = 0;
+    while (fs >> bits)
+        bits++;
+    return bits - 8;
+}
+
+/* 原版 ImageTool 的显示换算：加载时每个像素 (v >> (位深-8)) & 0xFF（复刻原
+ * 通用 Raw 加载器 0x4207e0 存进图像的那一步）。黑白电平 / gamma 控件按线性
+ * 档显示，但不参与换算。 */
+void it_display_itool(const ItImage *bayer, ItDisplayMap *map)
+{
+    it_display_linear(bayer, map);
+    if (map)
+        map->kind = IT_DISP_ITOOL;
 }
 
 /* 直方图百分位处的 DN：累计像素数首次 ≥ pct% 的取值 */
@@ -565,6 +587,7 @@ void it_display_auto_levels(const ItImage *bayer, double lo_pct, double hi_pct,
     map->white = white;
     if (!(map->gamma > 0.0))
         map->gamma = 1.0;
+    map->kind = IT_DISP_STRETCH;              /* 自动档就是拉伸映射 */
 }
 
 ItStatus it_isp_preview(const ItImage *bayer_in, const ItDisplayMap *map,
@@ -577,7 +600,8 @@ ItStatus it_isp_preview(const ItImage *bayer_in, const ItDisplayMap *map,
         it_display_linear(bayer_in, &linear);
         map = &linear;
     }
-    if (map->white <= map->black || !(map->gamma > 0.0))
+    const int itool = (map->kind == IT_DISP_ITOOL);    /* 原版换算不看黑白电平 */
+    if (!itool && (map->white <= map->black || !(map->gamma > 0.0)))
         return IT_E_PARAM;
     ItStatus st = it_rgb_alloc(out, bayer_in->width, bayer_in->height);
     if (st != IT_OK)
@@ -585,7 +609,13 @@ ItStatus it_isp_preview(const ItImage *bayer_in, const ItDisplayMap *map,
     unsigned fs = (bayer_in->full_scale > 0)
                       ? (unsigned)bayer_in->full_scale : 1023u;
     uint8_t lut[65536];
-    display_lut(map, fs, lut);
+    if (itool) {
+        const int shift = it_display_itool_shift(bayer_in);
+        for (unsigned v = 0; v <= fs; v++)
+            lut[v] = (uint8_t)((v >> shift) & 0xFFu);
+    } else {
+        display_lut(map, fs, lut);
+    }
     long n = (long)out->width * out->height;
     for (long i = 0; i < n; i++) {
         unsigned v = bayer_in->data[i];

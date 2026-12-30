@@ -3,7 +3,87 @@
 #include <QPainter>
 #include <QMouseEvent>
 #include <QWheelEvent>
+#include <algorithm>
 #include <cmath>
+#include <vector>
+
+namespace {
+/* 面积平均缩小：目标像素 = 它覆盖的源像素按覆盖比例的加权平均（边缘的小数
+ * 覆盖也算），水平、垂直各做一遍，最后四舍五入。每个源像素都参与，不抽点、
+ * 不产生假花纹。Qt 自带的缩小是向下取整——暗部（均值不到 1 个灰阶）缩小时
+ * 会整片被压成 0，噪声又看不见了，所以这里自己算。 */
+QImage areaAverageDownscale(const QImage &src, const QSize &dstSize)
+{
+    const int W = src.width(), H = src.height();
+    const int w = dstSize.width(), h = dstSize.height();
+    if (W <= 0 || H <= 0 || w <= 0 || h <= 0)
+        return QImage();
+    const QImage rgb = (src.format() == QImage::Format_RGB32)
+                           ? src : src.convertToFormat(QImage::Format_RGB32);
+
+    /* 一维面积权重：目标格 o 覆盖源区间 [a, e) = [o*s, min((o+1)*s, n))，拆成
+     * 首像素下标 *x0、未被覆盖的头部 *frac0（a = *x0 + *frac0）与末尾坐标 *frac1
+     * （整数 s 时即 [*x0, *frac1) 内每个像素权重 1）*/
+    auto span = [](double s, int o, int n, int *x0, double *frac0, double *frac1) {
+        const double a = o * s;
+        *x0 = int(a);
+        *frac0 = a - *x0;
+        *frac1 = std::min((o + 1) * s, double(n));
+    };
+
+    /* 水平 W -> w，结果按 3 通道存成浮点 */
+    std::vector<float> mid((size_t)w * H * 3);
+    const double sx = double(W) / w;
+    for (int y = 0; y < H; y++) {
+        const QRgb *row = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
+        for (int ox = 0; ox < w; ox++) {
+            int x0; double f0, f1;
+            span(sx, ox, W, &x0, &f0, &f1);
+            double r = 0.0, g = 0.0, b = 0.0;
+            for (int x = x0; x < W && x < f1; x++) {
+                double wt = std::min(double(x + 1), f1) - std::max(double(x), x0 + f0);
+                if (wt <= 0.0)
+                    continue;
+                r += wt * qRed(row[x]);
+                g += wt * qGreen(row[x]);
+                b += wt * qBlue(row[x]);
+            }
+            float *o = &mid[((size_t)y * w + ox) * 3];
+            o[0] = float(r / (f1 - x0 - f0));
+            o[1] = float(g / (f1 - x0 - f0));
+            o[2] = float(b / (f1 - x0 - f0));
+        }
+    }
+
+    /* 垂直 H -> h，四舍五入到 8bit */
+    QImage dst(w, h, QImage::Format_RGB32);
+    const double sy = double(H) / h;
+    for (int oy = 0; oy < h; oy++) {
+        int y0; double f0, f1;
+        span(sy, oy, H, &y0, &f0, &f1);
+        QRgb *out = reinterpret_cast<QRgb *>(dst.scanLine(oy));
+        const double cover = f1 - y0 - f0;
+        for (int x = 0; x < w; x++) {
+            double r = 0.0, g = 0.0, b = 0.0;
+            for (int y = y0; y < H && y < f1; y++) {
+                double wt = std::min(double(y + 1), f1) - std::max(double(y), y0 + f0);
+                if (wt <= 0.0)
+                    continue;
+                const float *p = &mid[((size_t)y * w + x) * 3];
+                r += wt * p[0];
+                g += wt * p[1];
+                b += wt * p[2];
+            }
+            auto rnd = [cover](double v) {
+                int iv = int(v / cover + 0.5);
+                return std::min(std::max(iv, 0), 255);
+            };
+            out[x] = qRgb(rnd(r), rnd(g), rnd(b));
+        }
+    }
+    return dst;
+}
+} // namespace
 
 ImageView::ImageView(QWidget *parent)
     : QWidget(parent)
@@ -15,6 +95,7 @@ ImageView::ImageView(QWidget *parent)
 void ImageView::setRgbImage(const QImage &img)
 {
     m_image = img;
+    m_scaled = QImage();  /* 源图变了：缩小用的缓存失效 */
     m_lastHoverX = -1;      /* 新图像：节流锚点失效，强制下次移动取色 */
     m_selRect = QRect();
     resize(sizeHint());     /* 滚动区 widgetResizable=false：须自扩尺寸 */
@@ -37,8 +118,10 @@ void ImageView::setZoom(double factor)
     if (factor <= 0.0)
         return;
     m_zoom = factor;
+    m_scaled = QImage();    /* 缩放比变了：缩小缓存失效 */
     resize(sizeHint());     /* 与 setRgbImage 同理：尺寸随缩放变化 */
     update();
+    emit zoomChanged(m_zoom);
 }
 
 void ImageView::clearSelection()
@@ -61,9 +144,21 @@ void ImageView::paintEvent(QPaintEvent *)
     if (m_image.isNull())
         return;         /* 无图：不填充，透出滚动区背景，启动即均匀空白 */
     p.fillRect(rect(), QColor(40, 40, 40));
-    p.setRenderHint(QPainter::SmoothPixmapTransform, !m_pixelExact);
-    p.scale(m_zoom, m_zoom);
-    p.drawImage(0, 0, m_image);
+    if (m_zoom < 1.0) {
+        /* 缩小时一个屏幕像素代表多个图像像素：先让每个图像像素都参与（面积
+         * 平均，四舍五入），再 1:1 贴到屏幕。最近邻抽点会丢掉孤立亮点、把亮区
+         * 纹理抽成假花纹；直接用画布变换的"平滑"也仍是隔点取样。结果按缩放比
+         * 缓存。 */
+        if (m_scaled.isNull())
+            m_scaled = areaAverageDownscale(m_image, sizeHint());
+        p.drawImage(0, 0, m_scaled);
+    } else {
+        /* 放大：RAW 原始预览逐像素最近邻（屏幕 1 像素就是图像 1 像素，不把
+         * 噪声抹平）；普通图像才插值。 */
+        p.setRenderHint(QPainter::SmoothPixmapTransform, !m_pixelExact);
+        p.scale(m_zoom, m_zoom);
+        p.drawImage(0, 0, m_image);
+    }
     p.resetTransform();
 
     /* 框选叠加层（把图像坐标 ROI 映射回控件坐标绘制）*/

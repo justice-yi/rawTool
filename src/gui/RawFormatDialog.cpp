@@ -3,6 +3,7 @@
 #include "core/raw_loader.h"
 #include <QComboBox>
 #include <QRadioButton>
+#include <QCheckBox>
 #include <QSpinBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -87,6 +88,14 @@ RawFormatDialog::RawFormatDialog(ItRawFormat &fmt, qint64 fileSize, QWidget *par
     m_hl = new QRadioButton("HL");
     hb->addWidget(m_lh);
     hb->addWidget(m_hl);
+    /* 原程序 Order 组里的 byr 复选框：两字节按 低字节×4 + 高字节 组合 */
+    m_byr = new QCheckBox("byr");
+    m_byr->setToolTip(tr("Same as the 'byr' box of the original Raw Format "
+                         "dialog: the two bytes of a pixel are combined as "
+                         "low byte x 4 + high byte instead of "
+                         "high byte x 256 + low byte."));
+    hb->addWidget(m_byr);
+    hb->addStretch(1);
 
     v->addLayout(f);
     v->addWidget(gb);
@@ -106,6 +115,7 @@ RawFormatDialog::RawFormatDialog(ItRawFormat &fmt, qint64 fileSize, QWidget *par
     m_dummyRows->setValue(m_fmt.dummy_rows);
     m_dummyCols->setValue(m_fmt.dummy_cols);
     (m_fmt.order == IT_BYTEORDER_HL ? m_hl : m_lh)->setChecked(true);
+    m_byr->setChecked(m_fmt.special != 0);
     updateAutoHeight();         /* 初值就位后再按文件长度定高度 */
     syncKnownSize();
 }
@@ -162,6 +172,7 @@ void RawFormatDialog::applyToFormat()
     m_fmt.width   = m_width->value();
     m_fmt.height  = m_height->value();
     m_fmt.order   = m_hl->isChecked() ? IT_BYTEORDER_HL : IT_BYTEORDER_LH;
+    m_fmt.special = m_byr->isChecked() ? 1 : 0;
     /* dummy 裁剪不得吃掉全部有效行列（换文件时旧值可能超界）*/
     m_fmt.dummy_rows = qBound(0, m_dummyRows->value(), m_fmt.height - 1);
     m_fmt.dummy_cols = qBound(0, m_dummyCols->value(), m_fmt.width - 1);

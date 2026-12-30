@@ -82,6 +82,9 @@ MainWindow::MainWindow(QWidget *parent)
     m_scroll->setWidget(m_view);
     m_scroll->setWidgetResizable(false);
     setCentralWidget(m_scroll);
+    /* 缩放比例一变就刷新状态栏（所有改缩放的路径都经 ImageView::setZoom）*/
+    connect(m_view, &ImageView::zoomChanged, this,
+            [this](double) { updateZoomStatus(); });
     connect(m_view, &ImageView::zoomRequested, this,
             [this](double factor, const QPoint &pos) {
                 m_fitMode = false;   /* 手动滚轮缩放退出平铺模式 */
@@ -106,6 +109,10 @@ MainWindow::MainWindow(QWidget *parent)
                                 "display conversion only - the raw data are "
                                 "never modified."));
     statusBar()->addPermanentWidget(m_statusDisp);
+    /* 当前缩放：低于 1:1 时屏幕像素是多个图像像素的平均，橙色提示 */
+    m_statusZoom = new QLabel(this);
+    statusBar()->addPermanentWidget(m_statusZoom);
+    updateZoomStatus();
     /* 普通滚轮不再缩放，状态栏常驻操作入口提示 */
     statusBar()->addPermanentWidget(new QLabel(
         tr("Ctrl+Wheel: zoom at cursor | Right-drag: pan | "
@@ -166,6 +173,9 @@ MainWindow::MainWindow(QWidget *parent)
     QAction *dispLinAct = mView->addAction(tr("Display &Linear"), this,
                                            &MainWindow::displayLinear);
     dispLinAct->setShortcut(QKeySequence("Alt+0"));
+    QAction *dispItoolAct = mView->addAction(tr("Display ImageTool (&Original)"),
+                                             this, &MainWindow::displayItool);
+    dispItoolAct->setShortcut(QKeySequence("Alt+1"));
     QAction *dispAutoAct = mView->addAction(tr("Display Auto &Levels"), this,
                                             &MainWindow::displayAuto);
     dispAutoAct->setShortcut(QKeySequence("Alt+A"));
@@ -197,7 +207,8 @@ MainWindow::MainWindow(QWidget *parent)
     m_simBar->addWidget(m_patCombo);
 
     /* ---- 显示映射工具栏：只改 DN→屏幕灰阶的换算，不动数据 ----
-     * 默认线性 0..满量程；可拉开黑白电平、提高显示增益或用自动黑白电平。 */
+     * 默认档是原版换算 ImageTool（原程序加载时固定的 g = (DN>>(位深-8))&0xFF，
+     * 暗部噪声原样可见）；另可切线性 0..满量程，或拉开黑白电平 / 提高显示增益。 */
     setupDisplayBar();
 
     QMenu *mIsp = menuBar()->addMenu(tr("&ISP"));
@@ -232,6 +243,7 @@ MainWindow::MainWindow(QWidget *parent)
                                             int(IT_PAT_RGGB)).toInt();
     m_fmt.dummy_rows = s.value("rawformat/dummy_rows", 0).toInt();
     m_fmt.dummy_cols = s.value("rawformat/dummy_cols", 0).toInt();
+    m_fmt.special    = s.value("rawformat/special", 0).toInt() ? 1 : 0;
     if (!it_bits_valid(m_fmt.bits))
         m_fmt.bits = IT_BITS_10;
     if (m_fmt.pattern < IT_PAT_RGGB || m_fmt.pattern > IT_PAT_BGGR)
@@ -311,18 +323,31 @@ bool MainWindow::loadRawFile(const QString &path)
     s.setValue("rawformat/pattern", int(m_fmt.pattern));
     s.setValue("rawformat/dummy_rows", m_fmt.dummy_rows);
     s.setValue("rawformat/dummy_cols", m_fmt.dummy_cols);
+    s.setValue("rawformat/special",    m_fmt.special);
 
-    /* 显示映射按上次会话的模式起算：默认线性 0..满量程；自动黑白电平与 gamma
-     * 记忆；绝对黑白电平不跨图沿用——每幅图的黑电平不同 */
-    m_autoLevels = s.value("display/autoLevels", false).toBool();
-    it_display_linear(&m_bayer, &m_disp);
+    /* 显示映射按上次会话的模式起算：默认原版换算（原程序加载时固定的
+     * g = (DN >>(位深-8)) & 0xFF），也可线性 / 自动黑白电平；gamma 记忆；
+     * 绝对黑白电平不跨图沿用——每幅图的黑电平不同 */
+    const bool useItool = s.value("display/itool", true).toBool();
+    m_autoLevels = s.value("display/autoLevels", false).toBool() && !useItool;
+    if (useItool)
+        it_display_itool(&m_bayer, &m_disp);
+    else
+        it_display_linear(&m_bayer, &m_disp);
     const double gam = s.value("display/gamma", 1.0).toDouble();
     m_disp.gamma = (gam >= 0.1 && gam <= 5.0) ? gam : 1.0;
-    s.setValue("display/autoLevels", m_autoLevels);    /* 首次打开也要落盘 */
+    s.setValue("display/itool", useItool);           /* 首次打开也要落盘 */
+    s.setValue("display/autoLevels", m_autoLevels);
 
     updateStatusInfo();
     runIsp();
-    fitToWindow();                  /* 大图自动缩放到整幅可见 */
+    /* 原程序不做整幅缩放：RAW 以 1:1 打开并停在左上角，每个原始像素都上屏。
+     * 铺满窗口时一个屏幕像素要代表多个原始像素（合并后不再是逐像素原图），
+     * 需要时手动 Fit to Window。 */
+    m_fitMode = false;
+    m_view->setZoom(1.0);
+    m_scroll->horizontalScrollBar()->setValue(0);
+    m_scroll->verticalScrollBar()->setValue(0);
     return true;
 }
 
@@ -615,6 +640,13 @@ void MainWindow::setupDisplayBar()
     m_dispGain->setToolTip(tip);
     m_dispBar->addWidget(m_dispGain);
 
+    m_dispBar->addSeparator();
+    /* 默认档：与原程序加载时的换算完全一致，暗部噪声出现的位置和原版相同 */
+    QAction *itoolAct = m_dispBar->addAction(tr("ImageTool"));
+    itoolAct->setToolTip(tr("Same conversion as the original ImageTool0_360R: "
+                            "gray = (DN >> (bits - 8)) & 0xFF. No stretch, "
+                            "no gamma."));
+    connect(itoolAct, &QAction::triggered, this, &MainWindow::displayItool);
     QAction *autoAct = m_dispBar->addAction(tr("Auto"));
     autoAct->setToolTip(tr("Auto levels: black and white level are taken from "
                            "the 0.1% / 99.9% percentiles of this image"));
@@ -635,7 +667,8 @@ void MainWindow::setupDisplayBar()
         const int g = m_dispGain->itemData(idx).toInt();
         if (g <= 0 || !m_bayer.data)
             return;                       /* "custom"：只读显示，不响应 */
-        ItDisplayMap map = m_disp;
+        ItDisplayMap map = m_disp;        /* 增益档是拉伸映射：离开原版换算 */
+        map.kind = IT_DISP_STRETCH;
         const long fs = m_bayer.full_scale;
         long range = (fs + g / 2) / g;    /* 白电平 = 黑电平 + 满量程 / 增益 */
         if (range < 1) range = 1;
@@ -647,13 +680,14 @@ void MainWindow::setupDisplayBar()
     m_dispBar->setEnabled(false);         /* 打开 RAW 前不可用 */
 }
 
-/* 控件值 → 显示映射（用户手改黑白电平 / gamma 即退出自动档）*/
+/* 控件值 → 显示映射（用户手改黑白电平 / gamma 即退出自动档与原版换算）*/
 void MainWindow::applyDisplayControls(int moved)
 {
     if (!m_bayer.data)
         return;
     const int fs = m_bayer.full_scale;
     ItDisplayMap map = m_disp;
+    map.kind = IT_DISP_STRETCH;
     map.black = qBound(0, m_dispBlack->value(), fs - 1);
     map.white = qBound(1, m_dispWhite->value(), fs);
     if (map.white <= map.black) {
@@ -680,12 +714,13 @@ void MainWindow::setDisplayMap(const ItDisplayMap &map, bool autoLevels)
     m.white = qBound(m.black + 1, m.white, fs);
     m.gamma = qBound(0.1, m.gamma, 5.0);
     const bool changed = (m.black != m_disp.black || m.white != m_disp.white ||
-                          m.gamma != m_disp.gamma ||
+                          m.gamma != m_disp.gamma || m.kind != m_disp.kind ||
                           autoLevels != m_autoLevels);
     m_disp = m;
     m_autoLevels = autoLevels;
     QSettings s;
     s.setValue("display/autoLevels", m_autoLevels);
+    s.setValue("display/itool", m_disp.kind == IT_DISP_ITOOL);
     s.setValue("display/gamma", m_disp.gamma);
     if (changed)
         runIsp();
@@ -707,7 +742,18 @@ void MainWindow::displayAuto()
     if (!m_bayer.data)
         return;
     ItDisplayMap map = m_disp;           /* gamma 沿用；黑白电平由 runIsp 重算 */
+    map.kind = IT_DISP_STRETCH;          /* 自动档是拉伸映射，离开原版换算 */
     setDisplayMap(map, true);
+}
+
+/* 原版换算：与原程序加载时的 g = (DN >>(位深-8)) & 0xFF 完全一致 */
+void MainWindow::displayItool()
+{
+    if (!m_bayer.data)
+        return;
+    ItDisplayMap map;
+    it_display_itool(&m_bayer, &map);
+    setDisplayMap(map, false);
 }
 
 /* 显示增益 ×factor：保持黑电平，白电平向黑电平收拢（范围至少 1 DN）*/
@@ -716,6 +762,7 @@ void MainWindow::scaleDisplayGain(double factor)
     if (!m_bayer.data || !(factor > 0.0))
         return;
     ItDisplayMap map = m_disp;
+    map.kind = IT_DISP_STRETCH;          /* 增益是拉伸映射，离开原版换算 */
     long range = qRound((m_disp.white - m_disp.black) / factor);
     if (range < 1) range = 1;
     map.white = int(qMin<long>((long)m_bayer.full_scale,
@@ -755,9 +802,13 @@ void MainWindow::syncDisplayControls()
     }
     m_dispGain->setCurrentIndex(idx);
 
-    const bool linear = m_disp.black == 0 && m_disp.white == fs &&
+    const bool itool = (m_disp.kind == IT_DISP_ITOOL);
+    const bool linear = !itool && m_disp.black == 0 && m_disp.white == fs &&
                         m_disp.gamma == 1.0;
-    if (linear) {
+    if (itool) {
+        m_statusDisp->setText(tr("Display: ImageTool original  gray = (DN >> %1) & 0xFF")
+                              .arg(it_display_itool_shift(&m_bayer)));
+    } else if (linear) {
         m_statusDisp->setText(tr("Display: linear 0..%1").arg(fs));
     } else {
         QString text = tr("Display: %1  %2..%3  gain ×%4")
@@ -809,8 +860,28 @@ void MainWindow::onPixelHovered(int x, int y, int r, int g, int b)
 }
 
 /* ---------- 内部 ---------- */
+/* 缩放比例提示：低于 1:1 时屏幕像素是多个图像像素的平均，橙色提醒回 1:1 */
+void MainWindow::updateZoomStatus()
+{
+    if (!m_rgb.data) {
+        m_statusZoom->setText(QString());
+        m_statusZoom->setStyleSheet(QString());
+        return;
+    }
+    const bool small = m_view->zoom() < 0.999;
+    m_statusZoom->setText(tr("Zoom %1%").arg(qRound(m_view->zoom() * 100.0)));
+    m_statusZoom->setToolTip(small
+        ? tr("Below 100% one screen pixel averages several image pixels. "
+             "Switch to 1:1 (View > Normal Viewing) to see every raw pixel.")
+        : tr("Zoom level. 100% = one image pixel per screen pixel."));
+    m_statusZoom->setStyleSheet(small
+        ? QStringLiteral("QLabel { color: #b25000; font-weight: bold; }")
+        : QString());
+}
+
 void MainWindow::updateViewFromRgb()
 {
+    updateZoomStatus();
     if (!m_rgb.data)
         return;
     QImage img(m_rgb.width, m_rgb.height, QImage::Format_RGB888);
